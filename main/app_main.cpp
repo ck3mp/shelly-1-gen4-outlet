@@ -179,6 +179,20 @@ static void init_openthread()
     set_openthread_platform_config(&config);
 }
 
+// ONLY FOR TESTS: this version crashes 15 seconds after the first start that
+// follows an update, so the bootloader should go back to the previous version.
+// At any other start it does nothing, so it cannot keep crashing.
+static void crash_if_new()
+{
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGW(TAG, "This version is broken on purpose and crashes in 15 seconds");
+        vTaskDelay(pdMS_TO_TICKS(15000));
+        abort();
+    }
+}
+
 // Keep a newly installed OTA image. Until this runs, any reset makes the
 // bootloader go back to the previous image.
 static void confirm_ota_image()
@@ -241,6 +255,7 @@ extern "C" void app_main()
     init_openthread();
     restart_if_failed("esp_matter::start", esp_matter::start(app_event_cb) == ESP_OK);
     outlet_restore();
+    crash_if_new();
 
     vTaskDelay(pdMS_TO_TICKS(k_ota_confirm_delay_ms));
     confirm_ota_image();
