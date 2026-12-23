@@ -19,6 +19,8 @@
 
 #include "device.h"
 
+#include <string>
+
 // The input is sampled every 10 ms. Do the same thing at every 0.5 ms of that,
 // and check how often it toggles the relay each time.
 static void check_toggles(int expected, std::function<void()> action)

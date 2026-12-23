@@ -37,6 +37,7 @@
 #include <nvs.h>
 #include <soc/gpio_reg.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <csignal>
 #include <deque>
