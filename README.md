@@ -2,7 +2,7 @@
 
 Firmware that makes a Shelly 1 Gen4 a Matter plug over Thread, for Apple Home and Home Assistant at the same time.
 
-> **Version 0.2.0 is a test version.** It runs on a real device and its logic is tested on a computer, but the full hardware check is still to be done.
+> ⚠️ **This branch is only for tests on 12 V DC. Never connect a Shelly with this version to mains.** It can cause faults on purpose, see [main/fault_test.h](main/fault_test.h). The normal version is on `main`. This branch is never merged into it.
 
 ## What it does
 

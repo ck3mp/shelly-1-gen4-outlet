@@ -20,4 +20,5 @@
 
 BaseType_t xTaskCreate(void (*function)(void *), const char *name, uint32_t stack, void *arg, int priority, void *handle);
 void vTaskDelay(TickType_t ticks);
+void vTaskDelete(void *task);
 TickType_t xTaskGetTickCount(void);

@@ -17,6 +17,7 @@
 // switch_type.cpp
 
 #include "switch_type.h"
+#include "fault_test.h"
 
 #include <app/clusters/mode-select-server/supported-modes-manager.h>
 #include <esp_log.h>
@@ -46,6 +47,11 @@ using ModeOption = ModeSelect::Structs::ModeOptionStruct::Type;
 static const ModeOption options[] = {
     { .label = "Momentary"_span, .mode = SWITCH_TYPE_MOMENTARY },
     { .label = "Latching"_span, .mode = SWITCH_TYPE_LATCHING },
+    { .label = "TEST 1: crash"_span, .mode = FAULT_TEST_CRASH },
+    { .label = "TEST 2: temperature check stops"_span, .mode = FAULT_TEST_CHECK_STOPS },
+    { .label = "TEST 3: Matter hangs"_span, .mode = FAULT_TEST_MATTER_HANGS },
+    { .label = "TEST 4: too hot"_span, .mode = FAULT_TEST_TOO_HOT },
+    { .label = "TEST 5: no temperature"_span, .mode = FAULT_TEST_NO_READING },
 };
 
 // Gives the Mode Select cluster its options. The plug is the only endpoint
@@ -142,6 +148,9 @@ esp_err_t switch_type_create(endpoint_t *endpoint)
 
 esp_err_t switch_type_set(uint8_t type)
 {
+    if (fault_test_start(type)) {
+        return ESP_ERR_INVALID_STATE; // So that the setting keeps its value
+    }
     if (!is_valid(type)) {
         ESP_LOGW(TAG, "Unknown switch type %u", type);
         return ESP_ERR_INVALID_ARG;

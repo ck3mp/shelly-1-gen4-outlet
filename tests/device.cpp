@@ -200,8 +200,7 @@ void run_for(double ms)
             break;
         }
         if (watchdog_used && now_us - watchdog_reset_us > k_watchdog_us) {
-            fail("The task watchdog ran out");
-            end_test();
+            abort(); // The task watchdog
         }
     }
     now_us = end_us;
@@ -211,6 +210,7 @@ double now_ms() { return now_us / 1000.0; }
 
 // Like FreeRTOS, wakes on a tick, so the first one can be shorter.
 void vTaskDelay(TickType_t ticks) { wait_until((now_us / k_tick_us + ticks) * k_tick_us); }
+void vTaskDelete(void *task) {} // Only used at the end of a task
 TickType_t xTaskGetTickCount() { return now_us / k_tick_us; }
 int64_t esp_timer_get_time() { return now_us; }
 
@@ -349,7 +349,14 @@ esp_err_t temperature_sensor_install(const temperature_sensor_config_t *config, 
 
 esp_err_t temperature_sensor_enable(temperature_sensor_handle_t sensor) { return ESP_OK; }
 
+// What the linker does with --wrap
+extern "C" esp_err_t __wrap_temperature_sensor_get_celsius(temperature_sensor_handle_t sensor, float *celsius);
 esp_err_t temperature_sensor_get_celsius(temperature_sensor_handle_t sensor, float *celsius)
+{
+    return __wrap_temperature_sensor_get_celsius(sensor, celsius);
+}
+
+extern "C" esp_err_t __real_temperature_sensor_get_celsius(temperature_sensor_handle_t sensor, float *celsius)
 {
     *celsius = temperature;
     return sensor_fails ? ESP_FAIL : ESP_OK;
