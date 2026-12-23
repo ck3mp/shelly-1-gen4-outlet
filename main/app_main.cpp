@@ -198,7 +198,8 @@ static void confirm_ota_image()
 }
 
 // The device stays useful without any one of its subsystems, so a failure is
-// reported and boot continues. thermal_init() locks the relay off itself.
+// reported and boot continues. relay_init() and thermal_init() lock the relay
+// off if they fail.
 static void log_if_failed(const char *what, esp_err_t err)
 {
     if (err != ESP_OK) {
@@ -206,8 +207,9 @@ static void log_if_failed(const char *what, esp_err_t err)
     }
 }
 
-// Without Matter the device is of no use. Restart to try again, after a pause
-// that leaves time to read the log. The relay is still off at this point.
+// Without Matter the device is of little use. Restart to try again, after a
+// pause that leaves time to read the log. That also turns the relay off, if a
+// press has turned it on by then.
 static void restart_if_failed(const char *what, bool ok)
 {
     if (!ok) {
@@ -220,7 +222,7 @@ static void restart_if_failed(const char *what, bool ok)
 extern "C" void app_main()
 {
     // SAFETY: Before anything else, so that nothing can delay or prevent it.
-    // After a panic the relay can still be on until this runs.
+    // After some resets the relay can still be on until this runs.
     log_if_failed("relay_init", relay_init());
 
     // The LED first, because thermal_init() can already have a fault to show.
@@ -238,7 +240,7 @@ extern "C" void app_main()
 
     init_openthread();
     restart_if_failed("esp_matter::start", esp_matter::start(app_event_cb) == ESP_OK);
-    log_if_failed("outlet_restore", outlet_restore());
+    outlet_restore();
 
     vTaskDelay(pdMS_TO_TICKS(k_ota_confirm_delay_ms));
     confirm_ota_image();

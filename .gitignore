@@ -4,6 +4,7 @@
 /managed_components/
 /sdkconfig
 /sdkconfig.old
+/tests/build/
 __pycache__/
 
 # Never commit a backup of the original firmware: it holds the device's keys

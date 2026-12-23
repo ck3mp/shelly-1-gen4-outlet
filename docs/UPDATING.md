@@ -13,7 +13,7 @@ If no update shows up, cut the device's power for a moment: it asks for updates 
 - The version has to be higher than the one on the device. Going back to an older one needs USB.
 - The same file is for all your devices. Update one first and use it for a while before the others.
 - The device restarts at the end. What is connected goes off, and **Power-on behavior** decides what happens next, as after a power cut. By default it stays off.
-- If the new version crashes in its first 30 seconds, the device goes back to the old one. It also does if you cut the power in that time.
+- If the new version crashes in its first 30 seconds, or cannot start Matter, the device goes back to the old one. It also does if you cut the power in that time.
 - An update never replaces the bootloader or the partition table. Those only change over USB.
 
 These steps are the ones the original project tested with version 9.0.2 of the add-on. They have not been tried with this firmware yet.

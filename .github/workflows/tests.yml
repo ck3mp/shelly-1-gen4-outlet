@@ -1,0 +1,16 @@
+# Tests the logic of the firmware on every push. It does not build the firmware
+# itself, because the container for that is about 18 GB.
+name: Tests
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: tests/run.sh

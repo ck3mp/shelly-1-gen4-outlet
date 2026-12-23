@@ -24,6 +24,14 @@ The files for each way onto a device are now in `dist/`:
 | `…-webui.zip` | [First install from the Shelly web UI](FLASHING.md#shelly-web-ui) |
 | `….ota` | [Update through Home Assistant](UPDATING.md) |
 
+## Test it
+
+```bash
+tests/run.sh
+```
+
+This runs the firmware's own code on your computer, against a simulated device, and needs only a C++ compiler. GitHub does the same on every push. It covers the switch, the button, and everything that switches the relay off or keeps it off. It does not cover the hardware, Matter itself, or `app_main.cpp`, and so not the undoing of a bad update either.
+
 ## Make a new version
 
 Raise the version in [main/CHIPProjectConfig.h](../main/CHIPProjectConfig.h): the text and the number, where 1.2.3 is `0x00010203`. The build stops if they do not agree. Then build and package.
@@ -42,6 +50,7 @@ After a change to `sdkconfig.defaults`, run `idf.py set-target esp32c6` first. T
 | `main/button.*`, `main/status_led.*` | Button and LED |
 | `main/board.h` | Pins |
 | `main/CHIPProjectConfig.h` | Names and version |
+| `tests/` | The tests. `device.*` is the simulated device, `fakes/` stands in for ESP-IDF and Matter |
 | `sdkconfig.defaults` | Settings for Thread, Matter and the chip |
 | `partitions.csv` | Flash layout, the same as the Shelly firmware's |
 | `dependencies.lock` | Versions of the libraries the build downloads |

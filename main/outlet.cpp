@@ -23,7 +23,12 @@
 #include "relay.h"
 #include "switch_type.h"
 
+#include <atomic>
 #include <esp_log.h>
+#include <esp_system.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <platform/PlatformManager.h>
 
 using namespace chip::app::Clusters;
@@ -32,7 +37,72 @@ using namespace esp_matter::endpoint;
 
 static const char *TAG = "outlet";
 
+// Presses this soon after boot do not count. The SW input may still be
+// settling, and a switch or button that is held at power-on is not a press.
+constexpr int64_t k_ignore_presses_us = 2000000;
+
+// How long Matter can take to do the work it is given. Far longer than
+// anything it does normally, such as pairing or writing an update.
+constexpr uint32_t k_matter_timeout_ms = 60000;
+
 static uint16_t outlet_endpoint_id = 0;
+
+// Set by outlet_restore(). Until then the attribute does not switch the relay
+// or follow it. Only used with the Matter stack lock held.
+static bool restored = false;
+
+// The work that keeps the attribute up to date also shows that Matter is alive.
+static std::atomic<bool> report_queued{false};
+static std::atomic<TickType_t> last_report{0};
+
+// Make the OnOff attribute follow the relay. Call with the Matter stack lock
+// held.
+static void report_state(void)
+{
+    if (!restored) {
+        return;
+    }
+
+    attribute_t *attribute = attribute::get(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id);
+    esp_matter_attr_val_t val = esp_matter_invalid(NULL);
+    bool on = relay_is_on();
+    if (attribute::get_val(attribute, &val) == ESP_OK && val.val.b != on) {
+        val.val.b = on;
+        // Unlike update(), this does not call outlet_attribute_update().
+        attribute::report(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id, &val);
+    }
+}
+
+// Runs on the Matter task, which holds the stack lock.
+static void report_work(intptr_t arg)
+{
+    // Before reading the state, so that a change after that queues new work.
+    report_queued = false;
+    last_report = xTaskGetTickCount();
+    report_state();
+}
+
+static void queue_report(void)
+{
+    // Work can only be queued once Matter has started. One at a time is
+    // enough, and does not fill up the queue if Matter hangs. If it is full,
+    // outlet_poll() tries again.
+    if (!esp_matter::is_started() || report_queued.exchange(true)) {
+        return;
+    }
+    if (chip::DeviceLayer::PlatformMgr().ScheduleWork(report_work) != CHIP_NO_ERROR) {
+        report_queued = false;
+    }
+}
+
+// Runs before Matter handles an OnOff command. Matter ignores a command to
+// switch to the state the attribute already has, so that has to be right even
+// if a press switched the relay just now.
+static esp_err_t before_command(const chip::app::ConcreteCommandPath &path, chip::TLV::TLVReader &data, void *arg)
+{
+    report_state();
+    return ESP_OK;
+}
 
 esp_err_t outlet_create(node_t *node)
 {
@@ -49,6 +119,11 @@ esp_err_t outlet_create(node_t *node)
     outlet_endpoint_id = endpoint::get_id(endpoint);
     ESP_LOGI(TAG, "Plug created with endpoint_id %d", outlet_endpoint_id);
 
+    command_t *command = command::get_first(cluster::get(endpoint, OnOff::Id));
+    for (; command != nullptr; command = command::get_next(command)) {
+        command::set_user_callback(command, before_command);
+    }
+
     // Not fatal: the plug works without the setting.
     if (switch_type_create(endpoint) != ESP_OK) {
         ESP_LOGE(TAG, "No switch type setting, the wall switch counts as momentary");
@@ -56,38 +131,33 @@ esp_err_t outlet_create(node_t *node)
     return ESP_OK;
 }
 
-static esp_err_t get_on_off(esp_matter_attr_val_t *val)
+// Whether the last reset was a power-on, or a restart by the firmware itself
+// after an update or a factory reset. Everything else is a crash or a problem
+// with the power supply, and the relay may have had a part in it.
+static bool started_normally(void)
 {
-    attribute_t *attribute = attribute::get(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id);
-    return attribute::get_val(attribute, val);
+    esp_reset_reason_t reason = esp_reset_reason();
+    if (reason == ESP_RST_POWERON || reason == ESP_RST_SW) {
+        return true;
+    }
+    ESP_LOGW(TAG, "Restarted unexpectedly (reset reason %d), the relay stays off", reason);
+    return false;
 }
 
-// Drives the relay through outlet_attribute_update(). Fails, and leaves the
-// attribute as it was, if the relay refuses.
-static esp_err_t update_on_off(esp_matter_attr_val_t *val)
+void outlet_restore(void)
 {
-    return attribute::update(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id, val);
-}
-
-esp_err_t outlet_restore(void)
-{
-    // Hold the lock throughout, so a toggle or a command cannot land between
-    // reading the attribute and setting the relay.
     lock::ScopedChipStackLock lock(portMAX_DELAY);
 
+    attribute_t *attribute = attribute::get(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id);
     esp_matter_attr_val_t val = esp_matter_invalid(NULL);
-    esp_err_t err = get_on_off(&val);
+    esp_err_t err = attribute::get_val(attribute, &val);
     if (err != ESP_OK) {
-        return err;
+        ESP_LOGE(TAG, "No power-on state, the relay stays off: %s", esp_err_to_name(err));
     }
 
-    err = relay_set(val.val.b);
-    if (err != ESP_OK) {
-        // Refused by the thermal lockout. Report the relay as off, since it is.
-        val.val.b = false;
-        update_on_off(&val);
-    }
-    return err;
+    relay_set_initial(err == ESP_OK && val.val.b && started_normally());
+    restored = true;
+    report_state();
 }
 
 esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id,
@@ -97,7 +167,9 @@ esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uin
         return ESP_OK;
     }
     if (cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id) {
-        return relay_set(val->val.b);
+        // While it starts, Matter sets the attribute to the power-on state.
+        // Acting on that is up to outlet_restore().
+        return restored ? relay_set(val->val.b) : ESP_OK;
     }
     if (cluster_id == ModeSelect::Id && attribute_id == ModeSelect::Attributes::CurrentMode::Id) {
         return switch_type_set(val->val.u8);
@@ -105,54 +177,27 @@ esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uin
     return ESP_OK;
 }
 
-// The two functions below run on the Matter task, which holds the stack lock,
-// so no command can change the state between the read and the update.
-static void toggle_work(intptr_t arg)
+void outlet_toggle(void)
 {
-    esp_matter_attr_val_t val = esp_matter_invalid(NULL);
-    esp_err_t err = get_on_off(&val);
-    if (err == ESP_OK) {
-        val.val.b = !val.val.b;
-        err = update_on_off(&val);
+    if (esp_timer_get_time() < k_ignore_presses_us) {
+        ESP_LOGW(TAG, "Press ignored, the device has only just started");
+        return;
     }
-
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "Toggled %s", val.val.b ? "ON" : "OFF");
-    } else {
-        ESP_LOGW(TAG, "Not toggled: %s", esp_err_to_name(err));
-    }
+    relay_toggle();
+    queue_report();
 }
 
-static void report_off_work(intptr_t arg)
+void outlet_poll(void)
 {
-    esp_matter_attr_val_t val = esp_matter_bool(false);
-    update_on_off(&val);
-}
+    queue_report();
 
-static esp_err_t run_on_matter_task(void (*work)(intptr_t))
-{
-    // Work can only be queued, and attributes updated, once Matter has started.
-    if (!esp_matter::is_started()) {
-        return ESP_ERR_INVALID_STATE;
+    // Counts from boot until Matter has started, so this also covers a start
+    // that never finishes. Read in this order: a report in between must not
+    // make the difference negative, which would look like a very long time.
+    TickType_t since = last_report;
+    TickType_t now = xTaskGetTickCount();
+    if (now - since > pdMS_TO_TICKS(k_matter_timeout_ms)) {
+        ESP_LOGE(TAG, "Matter does not respond, restarting");
+        abort();
     }
-    if (chip::DeviceLayer::PlatformMgr().ScheduleWork(work) != CHIP_NO_ERROR) {
-        return ESP_FAIL;
-    }
-    return ESP_OK;
-}
-
-esp_err_t outlet_toggle(void)
-{
-    esp_err_t err = run_on_matter_task(toggle_work);
-    if (err == ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "Toggle ignored, Matter has not started yet");
-    } else if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Toggle dropped, Matter event queue is full");
-    }
-    return err;
-}
-
-esp_err_t outlet_report_off(void)
-{
-    return run_on_matter_task(report_off_work);
 }

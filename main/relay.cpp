@@ -21,38 +21,83 @@
 #include "board.h"
 #include "thermal.h"
 
+#include <esp_attr.h>
 #include <esp_log.h>
 #include <esp_system.h>
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
+#include <soc/gpio_reg.h>
 
-// SAFETY: This module is the single point of relay control. See relay.h
-// for the full safety invariant. Briefly:
-//   - relay_init() drives the GPIO LOW before and after configuring it
-//     as output. Do not reorder.
-//   - relay_set(true) is gated by thermal_is_faulted(). Do not bypass.
-//   - relay_set(false) is always allowed. Do not gate it.
+// SAFETY: This module is the only code that switches the relay. See relay.h
+// for the full safety invariant.
 
 static const char *TAG = "relay";
 
-// Makes the lockout check and the GPIO write in relay_set() one step.
-// Without it, a turn-on that passed the check could still drive the relay
-// HIGH after a thermal fault, raised in between, had already driven it LOW.
+// Makes the lock check and the GPIO write one step. Without it, a turn-on
+// that passed the check could still drive the relay HIGH after a thermal
+// fault, raised in between, had already driven it LOW.
 static portMUX_TYPE relay_lock = portMUX_INITIALIZER_UNLOCKED;
+
+// Written under relay_lock.
+static volatile bool ready = false;     // relay_init() succeeded, not restarting
+static volatile bool energized = false;
+static bool switched = false;           // Since boot
+
+// The only place that can turn the relay on. Call with relay_lock held.
+static esp_err_t switch_to(bool power)
+{
+    if (power && relay_is_locked()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = gpio_set_level(RELAY_GPIO, power ? 1 : 0);
+    if (err == ESP_OK) {
+        energized = power;
+        switched = true;
+    }
+    return err;
+}
+
+static esp_err_t log_result(bool power, esp_err_t err)
+{
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Relay %s", power ? "ON" : "OFF");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Relay locked off, turn-on refused");
+    } else {
+        ESP_LOGE(TAG, "Failed to switch the relay: %s", esp_err_to_name(err));
+    }
+    return err;
+}
 
 // Runs inside esp_restart(). A software reset does not reset the GPIO, so
 // without this an energized relay would stay on until relay_init() runs on
-// the next boot. Not called on a panic; see relay.h.
+// the next boot. Other tasks can still run for a moment after it, so it also
+// stops them from turning the relay on again.
 static void relay_shutdown(void)
 {
-    gpio_set_level(RELAY_GPIO, 0);
+    portENTER_CRITICAL(&relay_lock);
+    ready = false;
+    switch_to(false);
+    portEXIT_CRITICAL(&relay_lock);
+}
+
+// SAFETY: Runs in every crash, before ESP-IDF prints the details and resets
+// the chip. The linker puts it in front of the ESP-IDF panic handler, see
+// CMakeLists.txt. Anything can be broken at this point, so it is in RAM and
+// only writes one register.
+static_assert(RELAY_GPIO < 32, "GPIO_OUT_W1TC_REG only covers GPIO0 to GPIO31");
+extern "C" void __real_esp_panic_handler(void *info);
+extern "C" void IRAM_ATTR __wrap_esp_panic_handler(void *info)
+{
+    REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << RELAY_GPIO);
+    __real_esp_panic_handler(info);
 }
 
 esp_err_t relay_init(void)
 {
-    // SAFETY: After a software reset or panic the pin can still be an
-    // output driven HIGH. Clear the level first so the relay drops now,
-    // and so enabling the output below can never pulse it.
+    // SAFETY: After some resets the pin can still be an output driven HIGH.
+    // Clear the level first so the relay drops now, and so enabling the
+    // output below can never pulse it.
     gpio_set_level(RELAY_GPIO, 0);
 
     gpio_config_t relay_cfg = {
@@ -83,24 +128,46 @@ esp_err_t relay_init(void)
         return err;
     }
 
+    ready = true;
     ESP_LOGI(TAG, "Relay initialized on GPIO%d (de-energized)", RELAY_GPIO);
     return ESP_OK;
 }
 
 esp_err_t relay_set(bool power)
 {
-    // SAFETY: Refuse turn-on while thermal lockout is active. Turn-off
-    // is always allowed. The safe direction is never blocked.
     portENTER_CRITICAL(&relay_lock);
-    bool blocked = power && thermal_is_faulted();
-    esp_err_t err = blocked ? ESP_ERR_INVALID_STATE
-                            : gpio_set_level(RELAY_GPIO, power ? 1 : 0);
+    esp_err_t err = switch_to(power);
     portEXIT_CRITICAL(&relay_lock);
 
-    if (blocked) {
-        ESP_LOGW(TAG, "Thermal fault active, relay turn-on blocked");
-    } else {
-        ESP_LOGI(TAG, "Relay set: %s", power ? "ON" : "OFF");
-    }
-    return err;
+    return log_result(power, err);
+}
+
+esp_err_t relay_toggle(void)
+{
+    portENTER_CRITICAL(&relay_lock);
+    bool power = !energized;
+    esp_err_t err = switch_to(power);
+    portEXIT_CRITICAL(&relay_lock);
+
+    return log_result(power, err);
+}
+
+esp_err_t relay_set_initial(bool power)
+{
+    portENTER_CRITICAL(&relay_lock);
+    bool skip = switched;
+    esp_err_t err = skip ? ESP_OK : switch_to(power);
+    portEXIT_CRITICAL(&relay_lock);
+
+    return skip ? ESP_OK : log_result(power, err);
+}
+
+bool relay_is_on(void)
+{
+    return energized;
+}
+
+bool relay_is_locked(void)
+{
+    return !ready || thermal_is_faulted();
 }

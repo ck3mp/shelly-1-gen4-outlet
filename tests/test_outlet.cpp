@@ -1,0 +1,192 @@
+//
+// Copyright 2026 ck3mp
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
+// test_outlet.cpp: the relay, the switch and the button together with Matter
+
+#include "device.h"
+
+TEST("a command switches the relay")
+{
+    boot();
+    CHECK(send_command(COMMAND_ON));
+    CHECK(relay_on() && shown_on());
+    CHECK(send_command(COMMAND_TOGGLE));
+    CHECK(!relay_on() && !shown_on());
+    CHECK(send_command(COMMAND_TOGGLE));
+    CHECK(send_command(COMMAND_OFF));
+    CHECK(!relay_on() && !shown_on());
+}
+
+TEST("controllers see a press at once")
+{
+    boot();
+    press_button();
+    run_for(0);
+    CHECK(relay_on() && shown_on());
+    push_switch(100);
+    CHECK(!relay_on() && !shown_on());
+}
+
+TEST("a press works while Matter hangs, and shows once it recovers")
+{
+    boot();
+    set_matter_hangs(true);
+    push_switch(100);
+    CHECK(relay_on() && !shown_on());
+    run_for(30000);
+    CHECK(relay_on());
+    set_matter_hangs(false);
+    run_for(0);
+    CHECK(relay_on() && shown_on());
+    CHECK_EQ(relay_changes(), 1);
+}
+
+TEST("a hang does not fill up Matter's queue")
+{
+    boot();
+    set_matter_hangs(true);
+    for (int i = 0; i < 100; i++) {
+        press_button();
+        run_for(500);
+    }
+    CHECK_EQ(queued_matter_work(), 1);
+}
+
+TEST("a press shows later if Matter's queue is full")
+{
+    boot();
+    set_matter_queue_full(true);
+    press_button();
+    run_for(5000);
+    CHECK(relay_on() && !shown_on());
+    set_matter_queue_full(false);
+    run_for(2000);
+    CHECK(relay_on() && shown_on());
+}
+
+TEST("a command right after a press is not lost")
+{
+    boot();
+    press_button(); // On, and controllers have not been told yet
+    CHECK(send_command(COMMAND_OFF));
+    CHECK(!relay_on());
+
+    press_button();
+    press_button();
+    press_button();
+    CHECK(relay_on());
+    CHECK(send_command(COMMAND_TOGGLE));
+    CHECK(!relay_on());
+
+    run_for(5000);
+    CHECK(!relay_on() && !shown_on());
+}
+
+TEST("a press right after a command counts")
+{
+    boot();
+    send_command(COMMAND_ON);
+    press_button();
+    CHECK(!relay_on());
+    run_for(0);
+    CHECK(!shown_on());
+}
+
+TEST("power-on state: off unless a controller changes it")
+{
+    boot();
+    CHECK(default_power_on_behavior_is_off());
+    CHECK_EQ(relay_changes(), 0);
+}
+
+TEST("power-on state: used after a power cut")
+{
+    conditions.power_on_state = true;
+    boot();
+    CHECK(relay_on() && shown_on());
+}
+
+TEST("power-on state: used after an update")
+{
+    conditions.reset_reason = ESP_RST_SW;
+    conditions.power_on_state = true;
+    boot();
+    CHECK(relay_on() && shown_on());
+}
+
+TEST("power-on state: not used before Matter is completely up")
+{
+    conditions.power_on_state = true;
+    conditions.restore_delay_ms = 3000;
+    power_on();
+    run_for(3900);
+    CHECK(!relay_on() && shown_on());
+    run_for(200);
+    CHECK(relay_on() && shown_on());
+}
+
+TEST("presses in the first 2 seconds do nothing")
+{
+    power_on();
+    run_for(500);
+    press_button();
+    push_switch(1000);
+    run_for(5000);
+    CHECK_EQ(relay_changes(), 0);
+    CHECK(!shown_on());
+}
+
+TEST("a switch that is closed at power-on, or closes soon after, does nothing")
+{
+    conditions.switch_closed = true;
+    power_on();
+    run_for(300);
+    set_switch(false);
+    run_for(300);
+    set_switch(true);
+    run_for(10000);
+    CHECK_EQ(relay_changes(), 0);
+    set_switch(false);
+    run_for(200);
+    push_switch(100);
+    CHECK_EQ(relay_changes(), 1);
+}
+
+TEST("a press before Matter has started works, and the start does not undo it")
+{
+    conditions.matter_start_ms = 6000;
+    power_on();
+    run_for(3000);
+    push_switch(100);
+    CHECK(relay_on());
+    run_for(5000);
+    CHECK(relay_on() && shown_on());
+    CHECK_EQ(relay_changes(), 1);
+}
+
+TEST("off by a press before Matter has started also stays")
+{
+    conditions.matter_start_ms = 6000;
+    conditions.power_on_state = true;
+    power_on();
+    run_for(3000);
+    press_button();
+    press_button();
+    CHECK(!relay_on());
+    run_for(5000);
+    CHECK(!relay_on() && !shown_on());
+}

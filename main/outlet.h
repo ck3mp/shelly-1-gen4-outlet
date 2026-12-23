@@ -19,10 +19,12 @@
 
 // outlet.h
 //
-// The Matter plug this device shows up as, and its link to the relay. The
-// OnOff attribute of the plug and the relay always change together: every
-// request to switch goes through the attribute, and the attribute only changes
-// if relay_set() accepts it.
+// The Matter plug this device shows up as, and its link to the relay.
+//
+// Controllers switch the relay through the OnOff attribute of the plug, which
+// only changes if relay_set() accepts it. The wall switch, the button and the
+// thermal monitor switch the relay directly, so that they work whatever Matter
+// is doing. The attribute then follows the relay.
 
 #pragma once
 
@@ -35,29 +37,23 @@
 // Returns ESP_OK on success, error code on failure.
 esp_err_t outlet_create(esp_matter::node_t *node);
 
-// Set the relay to the state Matter restored for power-on. If the relay
-// refuses to turn on, the OnOff attribute is set to off to match. Call once
-// Matter has started.
-//
-// Returns ESP_OK on success, error code on failure.
-esp_err_t outlet_restore(void);
+// Set the relay to the power-on state that Matter has restored, and let
+// controllers switch it from now on. The relay stays off after a crash, and
+// stays as it is if a press has switched it already. Call once Matter has
+// started.
+void outlet_restore(void);
 
 // An attribute is about to change. On an error it keeps its old value. Called
 // on the Matter task for every attribute of the device.
 esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id,
                                   const esp_matter_attr_val_t *val);
 
-// Toggle the plug. Used by the wall switch and the button. Queues the toggle on
-// the Matter task and returns without waiting for it, so it is safe to call
-// from any task, including the esp_timer task. Ignored until Matter has started.
-//
-// Returns ESP_OK if the toggle was queued. The thermal lockout can still
-// refuse it.
-esp_err_t outlet_toggle(void);
+// Toggle the relay and tell controllers. Used by the wall switch and the
+// button. Safe to call from any task, including the esp_timer task: it does
+// not wait for Matter. Ignored in the first 2 seconds after boot.
+void outlet_toggle(void);
 
-// Tell controllers that the relay has been turned off by a fault. Safe to call
-// from any task. Does not wait for Matter.
-//
-// Returns ESP_OK if the report was queued, error code if it could not be,
-// which includes the time before Matter has started. Try again later then.
-esp_err_t outlet_report_off(void);
+// Tell controllers if the relay has changed, and restart the device if Matter
+// has not responded for a minute. The thermal monitor calls this every 2
+// seconds. Does not wait for Matter.
+void outlet_poll(void);

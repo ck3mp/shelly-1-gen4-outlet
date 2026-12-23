@@ -33,8 +33,8 @@ static const char *TAG = "thermal";
 // SAFETY: The cutoff must work even if the Matter stack has hung. Nothing
 // on the path from reading the sensor to relay_set(false) may take the
 // Matter stack lock or call attribute::update(), which waits for that lock
-// with no timeout. Controllers are told with outlet_report_off(), which does
-// not wait, after the relay has been dealt with.
+// with no timeout. Controllers are told by outlet_poll(), which does not wait,
+// after the relay has been dealt with.
 
 // Trip threshold: sustained 75°C for 10 seconds.
 // Selected to be well below safe operating limits while providing
@@ -60,20 +60,11 @@ static const char *TAG = "thermal";
 static temperature_sensor_handle_t temp_sensor = NULL;
 static uint32_t over_temp_ms = 0;
 static int read_failures = 0;
-static bool off_report_pending = false;
 
 // Either one blocks the relay from turning on. sensor_fault starts true:
 // until a reading succeeds there is no overtemp protection.
 static volatile bool sensor_fault = true;
 static volatile bool over_temp_fault = false;
-
-// Call after setting the fault flag, so relay_set(true) is already refused
-// when the relay goes off.
-static void force_relay_off(void)
-{
-    relay_set(false);
-    off_report_pending = true;
-}
 
 static void check_temperature(float temp)
 {
@@ -97,8 +88,10 @@ static void check_temperature(float temp)
         // More than, because the first hot reading only starts the clock.
         if (over_temp_ms > TEMP_SUSTAINED_MS) {
             ESP_LOGE(TAG, "Thermal fault, temp: %.1f C, forcing relay off", temp);
+            // The flag first, so that turning on is already refused when
+            // the relay goes off.
             over_temp_fault = true;
-            force_relay_off();
+            relay_set(false);
         }
     } else if (temp < TEMP_CLEAR_CELSIUS) {
         over_temp_ms = 0;
@@ -121,13 +114,12 @@ static void check_read_failure(esp_err_t err)
     if (read_failures >= TEMP_MAX_READ_FAILURES) {
         ESP_LOGE(TAG, "Temperature sensor lost, forcing relay off");
         sensor_fault = true;
-        force_relay_off();
+        relay_set(false);
     }
 }
 
 static void thermal_check(void)
 {
-    // Relay first. See SAFETY above.
     float temp = 0;
     esp_err_t err = temperature_sensor_get_celsius(temp_sensor, &temp);
     if (err == ESP_OK) {
@@ -137,13 +129,7 @@ static void thermal_check(void)
         check_read_failure(err);
     }
 
-    status_led_set_fault(thermal_is_faulted());
-
-    // Tell controllers that a fault turned the relay off. If that is not
-    // possible, as before Matter has started, the next poll tries again.
-    if (off_report_pending && outlet_report_off() == ESP_OK) {
-        off_report_pending = false;
-    }
+    status_led_set_fault(relay_is_locked());
 }
 
 static void thermal_monitor_task(void *arg)
@@ -158,6 +144,8 @@ static void thermal_monitor_task(void *arg)
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(TEMP_POLL_INTERVAL_MS));
         thermal_check();
+        // Relay first. See SAFETY above.
+        outlet_poll();
         esp_task_wdt_reset();
     }
 }

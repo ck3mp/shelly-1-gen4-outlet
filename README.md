@@ -2,7 +2,7 @@
 
 Firmware that makes a Shelly 1 Gen4 a Matter plug over Thread, for Apple Home and Home Assistant at the same time.
 
-> **Version 0.1.0 is a test version.** It builds, and its logic is tested on a computer. It has not run on a real device yet.
+> **Version 0.2.0 is a test version.** Its logic is tested on a computer, but it has not run on a real device yet. Version 0.1.0 has, and pairs with Apple Home.
 
 ## What it does
 
@@ -12,7 +12,7 @@ Firmware that makes a Shelly 1 Gen4 a Matter plug over Thread, for Apple Home an
   - **Latching**: a switch that stays put. Every flip toggles.
 - **Repeats the Thread signal.** It is always on and can act as a Thread router for other devices.
 - **Is off after a power cut or an update.** To change that, set **Power-on behavior** on the device's page in Home Assistant.
-- **Keeps working without the network.** The relay stays as it is, and the wall switch and the button still work.
+- **Keeps working without the network.** The relay stays as it is, and the wall switch and the button still work. They switch the relay directly, so they also work if Matter hangs.
 - **Updates through Home Assistant**, without pairing again.
 
 Both settings are per device and survive updates. The switch type also survives a factory reset.
@@ -21,17 +21,15 @@ Use it for lights and other small loads of up to 6 A.
 
 ## Safety
 
-- The relay is switched off before anything else at every start, and before every restart.
+- The relay is switched off before anything else at every start, before every restart, and at the moment of a crash.
+- After a crash or a dip in the power it stays off, whatever **Power-on behavior** says, until you turn it on.
 - It is switched off, and stays locked off, when the chip is above 75 °C for 10 seconds or its temperature cannot be read. It unlocks below 65 °C, and then stays off until you turn it on. This works even if Matter hangs. It is the temperature of the chip, not of the relay or the wiring.
-- If the temperature check itself stops, the device restarts.
-- An update that crashes in its first 30 seconds is undone.
+- It is also locked off if the relay output cannot be set up at start.
+- If the temperature check itself stops, the device restarts. It also does if Matter does not respond for a minute. As after a crash, the relay is then off.
+- Presses in the first 2 seconds after power-on do nothing, so a switch that is still settling cannot turn anything on.
+- An update that crashes in its first 30 seconds, or cannot start Matter, is undone.
 
-Known gaps, planned for 0.2.0:
-
-- The wall switch and the button go through Matter, so they do nothing if Matter hangs or in the first moments after power-on.
-- Nothing restarts the device if Matter hangs.
-- If the relay output cannot be set up at start, that is only logged.
-- After a crash the relay can switch on again if **Power-on behavior** says so. It also stays on during the crash itself, until the restart a moment later.
+Known gap: a few rare kinds of reset, such as the processor locking up completely, skip the step that switches the relay off. If it was on, it then stays on until the device has restarted a moment later.
 
 ## The device
 
@@ -40,7 +38,7 @@ Known gaps, planned for 0.2.0:
 | Fast blink (0.2 s on, 0.2 s off) | Ready to pair |
 | Slow blink (0.5 s on, 1.5 s off) | Paired, looking for the Thread network |
 | On | Connected |
-| Very fast blink (0.1 s on, 0.1 s off) | Locked off: too hot, or no temperature reading |
+| Very fast blink (0.1 s on, 0.1 s off) | Locked off: too hot, no temperature reading, or the relay output cannot be set up |
 | Short flash every second | A controller asked it to identify itself |
 | Off | Not paired, and pairing has timed out. Cut the power for a moment to start again |
 

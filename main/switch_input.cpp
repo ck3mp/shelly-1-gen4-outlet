@@ -199,8 +199,8 @@ esp_err_t switch_input_init(void)
 
     // Run one pass now. An edge between reading the level and adding the
     // handler raised no interrupt, and would leave stable_level wrong until
-    // the next one. Matter has not started, so a change seen here does not
-    // toggle anything.
+    // the next one. A change seen here does not toggle anything, because
+    // outlet_toggle() ignores the first moments after boot.
     uint32_t gpio_num = SWITCH_INPUT_GPIO;
     xQueueSend(switch_evt_queue, &gpio_num, 0);
     return ESP_OK;

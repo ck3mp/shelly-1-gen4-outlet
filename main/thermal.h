@@ -42,6 +42,9 @@
 //   3. Show the fault pattern on the status LED.
 //   4. Update the Matter OnOff attribute to reflect the off state.
 //
+// The same task calls outlet_poll(), which restarts the device if Matter
+// hangs. The task itself is watched by the task watchdog.
+//
 // Steps 1 to 3 do not depend on the Matter stack. When the fault clears,
 // the relay stays off until it is next turned on.
 //
