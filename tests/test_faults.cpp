@@ -20,6 +20,8 @@
 #include "../main/fault_test.h"
 #include "device.h"
 
+#include <cstdio>
+
 static double started_ms;
 
 static void boot_and_start(int mode)
