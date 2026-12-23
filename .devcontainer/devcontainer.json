@@ -1,0 +1,22 @@
+{
+  "name": "Shelly 1 Gen4 Outlet (ESP-IDF v5.5.2, esp-matter 2cb668c9)",
+  "build": { "dockerfile": "Dockerfile" },
+  "mounts": [
+    "source=shelly-1-gen4-outlet-ccache,target=/root/.cache/ccache,type=volume"
+  ],
+  "remoteUser": "root",
+  "customizations": {
+    "vscode": {
+      // Not ms-vscode.cmake-tools: it would configure the project itself and
+      // conflict with idf.py's build directory.
+      "extensions": ["ms-vscode.cpptools", "twxs.cmake", "ms-python.python"],
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+        "files.associations": { "*.defaults": "properties" },
+        "files.watcherExclude": { "**/build/**": true },
+        "search.exclude": { "**/build/**": true, "**/managed_components/**": true }
+      }
+    }
+  }
+}

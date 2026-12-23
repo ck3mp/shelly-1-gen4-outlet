@@ -1,0 +1,15 @@
+# Build output
+/build/
+/dist/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+__pycache__/
+
+# Never commit a backup of the original firmware: it holds the device's keys
+*.bin
+
+# Editors and macOS
+.vscode/
+.cache/
+.DS_Store
