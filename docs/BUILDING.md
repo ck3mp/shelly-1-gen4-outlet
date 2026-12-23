@@ -22,7 +22,7 @@ The files for each way onto a device are now in `dist/`:
 |---|---|
 | `….bin` | [First install over USB](FLASHING.md#usb) |
 | `…-webui.zip` | [First install from the Shelly web UI](FLASHING.md#shelly-web-ui) |
-| `….ota` | [Update through Home Assistant](UPDATING.md) |
+| `….ota` and `….json` | [Update through Home Assistant](UPDATING.md) |
 
 ## Test it
 
