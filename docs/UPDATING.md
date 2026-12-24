@@ -14,7 +14,8 @@ If no update shows up, cut the device's power for a moment: it asks for updates 
 - The version has to be higher than the one on the device. Going back to an older one needs USB.
 - The same file is for all your devices. Update one first and use it for a while before the others.
 - The device restarts at the end. What is connected goes off, and **Power-on behavior** decides what happens next, as after a power cut. By default it stays off.
-- If the new version crashes in its first 30 seconds, or cannot start Matter, the device goes back to the old one. It also does if you cut the power in that time.
+- Leave the power on for 2 minutes after the restart. The device only keeps the new version once it has worked for a minute and a half. If you cut the power before that, it goes back to the old one.
+- It also goes back if the new version crashes in that time, or if Matter or the temperature sensor still does not work 3 minutes later.
 - An update never replaces the bootloader or the partition table. Those only change over USB.
 
 With this firmware, the update from 0.1.0 to 0.2.0 worked with both files. The Python Matter Server finds an update by its `.json` file. The original project used version 9.0.2 of the add-on, which needs only the `.ota`: its log says `Imported OTA file`, and the file disappears from the folder.
