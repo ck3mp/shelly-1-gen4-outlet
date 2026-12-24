@@ -22,6 +22,7 @@
 #include "outlet.h"
 #include "relay.h"
 #include "switch_type.h"
+#include "thermal.h"
 
 #include <atomic>
 #include <esp_log.h>
@@ -29,6 +30,8 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <math.h>
+#include <stdlib.h>
 #include <platform/PlatformManager.h>
 
 using namespace chip::app::Clusters;
@@ -44,6 +47,11 @@ constexpr int64_t k_ignore_presses_us = 2000000;
 // How long Matter can take to do the work it is given. Far longer than
 // anything it does normally, such as pairing or writing an update.
 constexpr uint32_t k_matter_timeout_ms = 60000;
+
+// Smaller changes of the temperature are not reported. The readings are never
+// completely still, and each report is traffic on the Thread network. In
+// 0.01°C, the unit of the attribute.
+constexpr int k_temperature_step = 100;
 
 static uint16_t outlet_endpoint_id = 0;
 
@@ -73,6 +81,36 @@ static void report_state(void)
     }
 }
 
+// Make the temperature attribute follow the readings. Call with the Matter
+// stack lock held.
+static void report_temperature(void)
+{
+    using namespace TemperatureMeasurement::Attributes;
+
+    attribute_t *attribute = attribute::get(outlet_endpoint_id, TemperatureMeasurement::Id, MeasuredValue::Id);
+    esp_matter_attr_val_t val = esp_matter_invalid(NULL);
+    if (attribute::get_val(attribute, &val) != ESP_OK) {
+        return;
+    }
+
+    // Null means that the temperature is not known.
+    nullable<int16_t> shown(val.val.i16);
+    nullable<int16_t> measured;
+    float celsius = thermal_get_celsius();
+    if (!isnan(celsius)) {
+        measured = nullable<int16_t>((int16_t)lroundf(celsius * 100));
+    }
+
+    bool changed = shown.is_null() != measured.is_null();
+    if (!shown.is_null() && !measured.is_null()) {
+        changed = abs(measured.value() - shown.value()) >= k_temperature_step;
+    }
+    if (changed) {
+        val = esp_matter_nullable_int16(measured);
+        attribute::report(outlet_endpoint_id, TemperatureMeasurement::Id, MeasuredValue::Id, &val);
+    }
+}
+
 // Runs on the Matter task, which holds the stack lock.
 static void report_work(intptr_t arg)
 {
@@ -80,6 +118,7 @@ static void report_work(intptr_t arg)
     report_queued = false;
     last_report = xTaskGetTickCount();
     report_state();
+    report_temperature();
 }
 
 static void queue_report(void)
@@ -124,9 +163,15 @@ esp_err_t outlet_create(node_t *node)
         command::set_user_callback(command, before_command);
     }
 
-    // Not fatal: the plug works without the setting.
+    // Not fatal: the plug works without these two.
     if (switch_type_create(endpoint) != ESP_OK) {
         ESP_LOGE(TAG, "No switch type setting, the wall switch counts as momentary");
+    }
+    // On the plug and not on an endpoint of its own, which Apple Home would
+    // show as a second accessory. The value is unknown until the first report.
+    cluster::temperature_measurement::config_t temperature_config;
+    if (cluster::temperature_measurement::create(endpoint, &temperature_config, CLUSTER_FLAG_SERVER) == nullptr) {
+        ESP_LOGE(TAG, "Controllers cannot see the temperature");
     }
     return ESP_OK;
 }

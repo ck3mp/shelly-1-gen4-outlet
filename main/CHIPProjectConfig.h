@@ -27,8 +27,8 @@
 // The firmware version. Change both lines for a release: Home Assistant only
 // offers an update with a higher number. CMakeLists.txt and scripts/package.py
 // read the version from here too, and the build stops if the two do not agree.
-#define CHIP_DEVICE_CONFIG_DEVICE_SOFTWARE_VERSION_STRING "0.2.5"
-#define CHIP_DEVICE_CONFIG_DEVICE_SOFTWARE_VERSION        0x00000205
+#define CHIP_DEVICE_CONFIG_DEVICE_SOFTWARE_VERSION_STRING "0.2.6"
+#define CHIP_DEVICE_CONFIG_DEVICE_SOFTWARE_VERSION        0x00000206
 
 // The revision printed on the PCB.
 #define CHIP_DEVICE_CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION_STRING "v0.1.2"

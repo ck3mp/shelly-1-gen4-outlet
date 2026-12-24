@@ -31,7 +31,8 @@
 #include <esp_err.h>
 #include <esp_matter.h>
 
-// Create the plug (On/Off Plug-in Unit) with the switch type setting on it.
+// Create the plug (On/Off Plug-in Unit) with the switch type setting and the
+// temperature of the chip on it.
 // Call before Matter starts.
 //
 // Returns ESP_OK on success, error code on failure.
@@ -53,7 +54,7 @@ esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uin
 // not wait for Matter. Ignored in the first 2 seconds after boot.
 void outlet_toggle(void);
 
-// Tell controllers if the relay has changed, and restart the device if Matter
-// has not responded for a minute. The thermal monitor calls this every 2
-// seconds. Does not wait for Matter.
+// Tell controllers if the relay or the temperature has changed, and restart the
+// device if Matter has not responded for a minute. The thermal monitor calls
+// this every 2 seconds. Does not wait for Matter.
 void outlet_poll(void);

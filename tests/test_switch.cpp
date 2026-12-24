@@ -14,7 +14,6 @@
 // limitations under the License.
 //
 
-// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
 // test_switch.cpp: the wall switch, its type setting, and the button
 
 #include "device.h"

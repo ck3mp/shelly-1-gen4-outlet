@@ -14,7 +14,6 @@
 // limitations under the License.
 //
 
-// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
 // device.h
 //
 // A simulated Shelly 1 Gen4 to test the firmware with. It runs the real files
@@ -99,6 +98,10 @@ enum Command { COMMAND_OFF, COMMAND_ON, COMMAND_TOGGLE };
 // Handled at once, before any work the firmware has queued on the Matter task.
 bool send_command(Command command);
 bool shown_on(); // The OnOff attribute
+
+bool shows_temperature(); // False while it is unknown
+int shown_temperature();  // In 0.01 degrees
+int temperature_reports();
 
 bool select_switch_type(int mode);
 int shown_switch_type();

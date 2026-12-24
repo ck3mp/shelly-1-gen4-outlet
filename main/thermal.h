@@ -59,3 +59,10 @@ esp_err_t thermal_init(void);
 //
 // Safe to call from any task.
 bool thermal_is_faulted(void);
+
+// The last temperature reading in °C, for controllers to show. NAN while the
+// temperature cannot be read. It is the temperature of the chip, which is
+// warmer than the air around the device.
+//
+// Safe to call from any task.
+float thermal_get_celsius(void);

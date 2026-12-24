@@ -14,10 +14,11 @@
 // limitations under the License.
 //
 
-// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
 // test_outlet.cpp: the relay, the switch and the button together with Matter
 
 #include "device.h"
+
+#include <cstdlib>
 
 TEST("a command switches the relay")
 {
@@ -189,4 +190,70 @@ TEST("off by a press before Matter has started also stays")
     CHECK(!relay_on());
     run_for(5000);
     CHECK(!relay_on() && !shown_on());
+}
+
+// --- The temperature ---
+
+TEST("temperature: controllers see it soon after the start, and see it change")
+{
+    set_temperature(41.26);
+    boot();
+    CHECK(shows_temperature());
+    CHECK_EQ(shown_temperature(), 4126);
+    set_temperature(-3.5);
+    run_for(2100);
+    CHECK_EQ(shown_temperature(), -350);
+}
+
+TEST("temperature: changes of less than a degree are not reported")
+{
+    set_temperature(40);
+    boot();
+    CHECK_EQ(temperature_reports(), 1);
+    for (int i = 0; i < 50; i++) {
+        set_temperature(i % 2 ? 40.9 : 39.1);
+        run_for(2000);
+    }
+    CHECK_EQ(temperature_reports(), 1);
+    // Slow changes add up, so what is shown is never a degree off.
+    for (float celsius = 40; celsius < 50; celsius += 0.25) {
+        set_temperature(celsius);
+        run_for(2100);
+        CHECK(abs(shown_temperature() - (int)(celsius * 100)) < 100);
+    }
+    CHECK(temperature_reports() <= 11);
+}
+
+TEST("temperature: unknown while the sensor does not work")
+{
+    boot();
+    CHECK(shows_temperature());
+    set_sensor_fails(true);
+    run_for(3000);
+    CHECK(shows_temperature()); // One failed reading is not a fault yet
+    run_for(7000);
+    CHECK(!shows_temperature());
+    set_sensor_fails(false);
+    run_for(2100);
+    CHECK(shows_temperature());
+    CHECK_EQ(shown_temperature(), 4000);
+}
+
+TEST("temperature: unknown if there is no sensor")
+{
+    conditions.sensor_missing = true;
+    boot();
+    press_button(); // Makes the firmware report, even though the relay is locked
+    run_for(10000);
+    CHECK(!relay_on() && !shows_temperature());
+}
+
+TEST("temperature: still shown while the relay is locked off by it")
+{
+    boot();
+    press_button();
+    set_temperature(80);
+    run_for(20000);
+    CHECK(!relay_on() && !shown_on());
+    CHECK_EQ(shown_temperature(), 8000);
 }

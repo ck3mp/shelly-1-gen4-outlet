@@ -14,7 +14,6 @@
 // limitations under the License.
 //
 
-// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
 // test_safety.cpp: everything that has to turn the relay off, or keep it off
 
 #include "device.h"

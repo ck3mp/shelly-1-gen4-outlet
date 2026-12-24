@@ -18,6 +18,7 @@
 
 #include <esp_err.h>
 #include <freertos/FreeRTOS.h>
+#include <limits>
 #include <string>
 #include <type_traits>
 
@@ -104,6 +105,13 @@ public:
 };
 } // namespace ModeSelect
 
+namespace TemperatureMeasurement {
+constexpr uint32_t Id = 0x0402;
+namespace Attributes::MeasuredValue {
+constexpr uint32_t Id = 0x0000;
+} // namespace Attributes::MeasuredValue
+} // namespace TemperatureMeasurement
+
 } // namespace Clusters
 } // namespace app
 
@@ -123,6 +131,7 @@ typedef enum {
     ESP_MATTER_VAL_TYPE_INVALID,
     ESP_MATTER_VAL_TYPE_BOOLEAN,
     ESP_MATTER_VAL_TYPE_UINT8,
+    ESP_MATTER_VAL_TYPE_NULLABLE_INT16,
 } esp_matter_val_type_t;
 
 typedef struct {
@@ -130,22 +139,27 @@ typedef struct {
     union {
         bool b;
         uint8_t u8;
+        int16_t i16;
     } val;
 } esp_matter_attr_val_t;
 
 esp_matter_attr_val_t esp_matter_invalid(void *val);
 
+// As in Matter, one value of the type stands for null.
 template <class T> class nullable {
 public:
     nullable() = default;
-    nullable(T value) : is_set(true), stored(value) {}
-    bool is_null() const { return !is_set; }
+    nullable(T value) : stored(value) {}
+    bool is_null() const { return stored == null_value; }
     T value() const { return stored; }
 
 private:
-    bool is_set = false;
-    T stored = {};
+    static constexpr T null_value =
+        std::is_signed<T>::value ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
+    T stored = null_value;
 };
+
+esp_matter_attr_val_t esp_matter_nullable_int16(nullable<int16_t> val);
 
 struct FakeNode;
 struct FakeEndpoint;
@@ -201,6 +215,15 @@ typedef struct config {
 } config_t;
 cluster_t *create(endpoint_t *endpoint, config_t *config, uint8_t flags);
 } // namespace mode_select
+
+namespace temperature_measurement {
+typedef struct config {
+    nullable<int16_t> measured_value;
+    nullable<int16_t> min_measured_value;
+    nullable<int16_t> max_measured_value;
+} config_t;
+cluster_t *create(endpoint_t *endpoint, config_t *config, uint8_t flags);
+} // namespace temperature_measurement
 } // namespace cluster
 
 namespace endpoint {

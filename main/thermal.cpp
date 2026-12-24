@@ -27,6 +27,7 @@
 #include <driver/temperature_sensor.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <math.h>
 
 static const char *TAG = "thermal";
 
@@ -65,6 +66,9 @@ static int read_failures = 0;
 // until a reading succeeds there is no overtemp protection.
 static volatile bool sensor_fault = true;
 static volatile bool over_temp_fault = false;
+
+// Only for showing. Nothing here decides anything with it.
+static volatile float last_celsius = NAN;
 
 static void check_temperature(float temp)
 {
@@ -115,6 +119,7 @@ static void check_read_failure(esp_err_t err)
         ESP_LOGE(TAG, "Temperature sensor lost, forcing relay off");
         sensor_fault = true;
         relay_set(false);
+        last_celsius = NAN;
     }
 }
 
@@ -125,6 +130,7 @@ static void thermal_check(void)
     if (err == ESP_OK) {
         ESP_LOGD(TAG, "Board temp: %.1f C", temp);
         check_temperature(temp);
+        last_celsius = temp;
     } else {
         check_read_failure(err);
     }
@@ -202,4 +208,9 @@ esp_err_t thermal_init(void)
 bool thermal_is_faulted(void)
 {
     return sensor_fault || over_temp_fault;
+}
+
+float thermal_get_celsius(void)
+{
+    return last_celsius;
 }

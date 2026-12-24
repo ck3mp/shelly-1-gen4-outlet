@@ -14,7 +14,6 @@
 // limitations under the License.
 //
 
-// The parts of ESP-IDF and ESP-Matter that the firmware uses, just enough to
 // device.cpp
 
 #include "device.h"
@@ -457,8 +456,11 @@ static FakeNode node;
 static FakeEndpoint plug;
 static FakeCluster on_off_cluster = { OnOff::Id };
 static FakeCluster mode_select_cluster = { ModeSelect::Id };
+static FakeCluster temperature_cluster = { TemperatureMeasurement::Id };
 static FakeAttribute on_off = { OnOff::Id, {} };
 static FakeAttribute current_mode = { ModeSelect::Id, {} };
+static FakeAttribute measured_value = { TemperatureMeasurement::Id, {} };
+static int temperature_report_count = 0;
 static FakeCommand commands[3];
 static ModeSelect::SupportedModesManager *modes;
 static nullable<uint8_t> start_up_on_off;
@@ -472,6 +474,14 @@ static int stack_locks = 0;
 static int factory_reset_count = 0;
 
 esp_matter_attr_val_t esp_matter_invalid(void *val) { return {}; }
+
+esp_matter_attr_val_t esp_matter_nullable_int16(nullable<int16_t> val)
+{
+    esp_matter_attr_val_t result = {};
+    result.type = ESP_MATTER_VAL_TYPE_NULLABLE_INT16;
+    result.val.i16 = val.value();
+    return result;
+}
 
 // Run something the way Matter does, with the stack lock held.
 template <class F> static auto as_matter(F function)
@@ -567,8 +577,17 @@ lock::ScopedChipStackLock::~ScopedChipStackLock() { stack_locks--; }
 
 attribute_t *attribute::get(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id)
 {
-    bool found = endpoint_id == k_plug_id && cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id;
-    return found ? &on_off : nullptr;
+    if (endpoint_id != k_plug_id) {
+        return nullptr;
+    }
+    if (cluster_id == OnOff::Id && attribute_id == OnOff::Attributes::OnOff::Id) {
+        return &on_off;
+    }
+    if (cluster_id == TemperatureMeasurement::Id &&
+        attribute_id == TemperatureMeasurement::Attributes::MeasuredValue::Id) {
+        return &measured_value;
+    }
+    return nullptr;
 }
 
 attribute_t *attribute::get(cluster_t *cluster, uint32_t attribute_id)
@@ -597,6 +616,9 @@ esp_err_t attribute::report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t 
         return ESP_ERR_INVALID_ARG;
     }
     attribute->val = *val;
+    if (attribute == &measured_value) {
+        temperature_report_count++;
+    }
     return ESP_OK;
 }
 
@@ -618,6 +640,12 @@ cluster_t *cluster::mode_select::create(endpoint_t *endpoint, config_t *config, 
     current_mode.val.type = ESP_MATTER_VAL_TYPE_UINT8;
     current_mode.val.val.u8 = conditions.saved_mode >= 0 ? conditions.saved_mode : config->current_mode;
     return &mode_select_cluster;
+}
+
+cluster_t *cluster::temperature_measurement::create(endpoint_t *endpoint, config_t *config, uint8_t flags)
+{
+    measured_value.val = esp_matter_nullable_int16(config->measured_value);
+    return &temperature_cluster;
 }
 
 uint16_t endpoint::get_id(endpoint_t *endpoint) { return k_plug_id; }
@@ -672,6 +700,9 @@ const char *switch_type_options()
 }
 
 bool shown_on() { return on_off.val.val.b; }
+bool shows_temperature() { return !nullable<int16_t>(measured_value.val.val.i16).is_null(); }
+int shown_temperature() { return measured_value.val.val.i16; }
+int temperature_reports() { return temperature_report_count; }
 int shown_switch_type() { return current_mode.val.val.u8; }
 int saved_switch_type() { return storage.count("switch_type") ? storage["switch_type"] : -1; }
 bool default_power_on_behavior_is_off() { return !start_up_on_off.is_null() && start_up_on_off.value() == 0; }
