@@ -20,15 +20,16 @@ Package a finished build. Run it in the build container, after `idf.py build`:
 
     python3 scripts/package.py
 
-It writes three files to dist/, one for each way onto a device:
+It writes these files to dist/, for each way onto a device:
 
   shelly-1-gen4-outlet-vX.Y.Z.bin        first install over USB, at offset 0x0
   shelly-1-gen4-outlet-vX.Y.Z-webui.zip  first install from the Shelly web UI
   shelly-1-gen4-outlet-vX.Y.Z.ota        update through Home Assistant
+  shelly-1-gen4-outlet-vX.Y.Z.json       describes the update to Home Assistant
 
 Everything comes from the build. No Shelly binaries are included.
 """
-import datetime, hashlib, json, os, re, subprocess, sys, tempfile, zipfile
+import base64, datetime, hashlib, json, os, re, subprocess, sys, tempfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
@@ -118,6 +119,28 @@ def make_matter_ota(out, app_path, vendor_id, product_id, version, number):
                     "-vn", str(number), "-vs", version, "-da", "sha256", app_path, out], check=True)
 
 
+# How the Python Matter Server finds an update in its updates folder. It looks
+# for the .ota file next to this one.
+def make_update_json(out, ota, vendor_id, product_id, version, number):
+    data = read(ota, "rb")
+    update = {
+        "vid": int(vendor_id, 16),
+        "pid": int(product_id, 16),
+        "softwareVersion": number,
+        "softwareVersionString": version,
+        "otaUrl": "file:///" + os.path.basename(ota),
+        "otaChecksum": base64.b64encode(hashlib.sha256(data).digest()).decode(),
+        "otaChecksumType": 1,  # SHA-256
+        "otaFileSize": len(data),
+        "minApplicableSoftwareVersion": 0,
+        "maxApplicableSoftwareVersion": number - 1,
+        "softwareVersionValid": True,
+    }
+    with open(out, "w") as f:
+        json.dump({"modelVersion": update}, f, indent=2)
+        f.write("\n")
+
+
 def main():
     name = json.loads(read(os.path.join(BUILD, "project_description.json")))["project_name"]
     app_path = os.path.join(BUILD, f"{name}.bin")
@@ -142,9 +165,10 @@ def main():
     make_usb_image(stem + ".bin")
     make_webui_zip(stem + "-webui.zip", app)
     make_matter_ota(stem + ".ota", app_path, vendor_id, product_id, version, number)
+    make_update_json(stem + ".json", stem + ".ota", vendor_id, product_id, version, number)
 
     print(f"{name} {version} ({number}), vendor {vendor_id}, product {product_id}")
-    for suffix in (".bin", "-webui.zip", ".ota"):
+    for suffix in (".bin", "-webui.zip", ".ota", ".json"):
         path = stem + suffix
         print(f"  {os.path.relpath(path, ROOT)}  {os.path.getsize(path):,} bytes  "
               f"sha256 {hashlib.sha256(read(path, 'rb')).hexdigest()[:16]}…")
