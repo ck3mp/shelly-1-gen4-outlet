@@ -2,7 +2,7 @@
 
 Firmware that makes a Shelly 1 Gen4 a Matter plug over Thread, for Apple Home and Home Assistant at the same time.
 
-> **Version 0.2.6 is a test version.** It adds the temperature to 0.2.5 and has not run on a real device yet. 0.2.5 passed the hardware check on 12 V DC. Crashes, a Matter hang, a false high temperature and a bad update were caused on purpose there, in test versions with the same safety code. Next is a week on one real light, before 1.0.0.
+> **Version 0.2.6 is a test version.** It runs on a real device. The same safety code passed the hardware check on 12 V DC in 0.2.5. Crashes, a Matter hang, a false high temperature and a bad update were caused on purpose there, in test versions. Next is a week on one real light, before 1.0.0.
 
 ## What it does
 
