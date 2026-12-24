@@ -109,3 +109,17 @@ TEST("fault test 5: no temperature reading")
     press_button();
     CHECK(relay_on());
 }
+
+// What a controller may do after fault test 3: deliver a command it could not
+// deliver during the hang. The firmware cannot tell it from a new one.
+TEST("fault test 3: the relay stays off after the restart, unless a command arrives")
+{
+    conditions.reset_reason = ESP_RST_PANIC;
+    conditions.power_on_state = true;
+    boot();
+    run_for(120000);
+    CHECK_EQ(relay_changes(), 0);
+    CHECK(!shown_on());
+    CHECK(send_command(COMMAND_ON));
+    CHECK(relay_on() && shown_on());
+}
