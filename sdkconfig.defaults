@@ -20,6 +20,10 @@ CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION=0
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 
+# Keep the code that handles a crash in RAM. It switches the relay off first,
+# and that must not depend on the flash.
+CONFIG_ESP_PANIC_HANDLER_IRAM=y
+
 # Go back to the previous image if a new one resets before app_main confirms
 # it. Needs the bootloader from this build: a Matter OTA does not replace the
 # bootloader, so a device only gets this from a USB or web UI install.

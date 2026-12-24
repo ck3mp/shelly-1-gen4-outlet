@@ -41,8 +41,17 @@ esp_err_t outlet_create(esp_matter::node_t *node);
 // Set the relay to the power-on state that Matter has restored, and let
 // controllers switch it from now on. The relay stays off after a crash, and
 // stays as it is if a press has switched it already. Call once Matter has
-// started.
+// started completely: before that, the attribute can still have the state from
+// before the restart instead of the power-on state.
 void outlet_restore(void);
+
+// Whether the last reset was a power-on, or a restart by the firmware itself
+// after an update or a factory reset. Everything else is a crash or a problem
+// with the power supply.
+bool outlet_started_normally(void);
+
+// Whether Matter is up and has responded in the last 10 seconds.
+bool outlet_matter_works(void);
 
 // An attribute is about to change. On an error it keeps its old value. Called
 // on the Matter task for every attribute of the device.
@@ -53,6 +62,9 @@ esp_err_t outlet_attribute_update(uint16_t endpoint_id, uint32_t cluster_id, uin
 // button. Safe to call from any task, including the esp_timer task: it does
 // not wait for Matter. Ignored in the first 2 seconds after boot.
 void outlet_toggle(void);
+
+// Turn the relay off and tell controllers. As safe to call as outlet_toggle().
+void outlet_turn_off(void);
 
 // Tell controllers if the relay or the temperature has changed, and restart the
 // device if Matter has not responded for a minute. The thermal monitor calls

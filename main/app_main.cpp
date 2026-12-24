@@ -26,6 +26,7 @@
 #include "switch_input.h"
 #include "thermal.h"
 
+#include <app/InteractionModelEngine.h>
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
 #include <esp_log.h>
@@ -34,8 +35,10 @@
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <math.h>
 #include <nvs_flash.h>
 #include <platform/ESP32/OpenthreadLauncher.h>
+#include <sdkconfig.h>
 
 using namespace esp_matter;
 using chip::DeviceLayer::DeviceEventType::kCommissioningWindowClosed;
@@ -52,9 +55,16 @@ constexpr auto k_pairing_window = chip::System::Clock::Seconds16(300);
 // effect Matter defines, Breathe, is 15 one-second cycles.
 constexpr uint32_t k_identify_effect_ms = 15000;
 
-// How long a new OTA image has to run before it is kept. Long enough to get
-// past joining Thread and the first temperature checks.
-constexpr uint32_t k_ota_confirm_delay_ms = 30000;
+// How long a new OTA image has to run before it can be kept. Longer than
+// outlet_poll() takes to notice that Matter hangs, which is a minute.
+constexpr uint32_t k_ota_confirm_delay_ms = 90000;
+
+// How much longer it gets if something does not work then.
+constexpr uint32_t k_ota_extra_time_ms = 180000;
+
+#ifndef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is off. Run `idf.py set-target esp32c6` to apply sdkconfig.defaults"
+#endif
 
 static bool is_paired()
 {
@@ -179,14 +189,31 @@ static void init_openthread()
     set_openthread_platform_config(&config);
 }
 
-// Keep a newly installed OTA image. Until this runs, any reset makes the
-// bootloader go back to the previous image.
+// Whether this firmware does its job, apart from the network: that can be down
+// for reasons of its own.
+static bool works()
+{
+    return outlet_matter_works() && !isnan(thermal_get_celsius());
+}
+
+// Keep a newly installed OTA image if it works, and go back to the previous one
+// if not. Until this runs, any reset makes the bootloader go back.
 static void confirm_ota_image()
 {
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK ||
         state != ESP_OTA_IMG_PENDING_VERIFY) {
         return; // Not the first boot after an OTA
+    }
+
+    for (uint32_t waited_ms = 0; !works(); waited_ms += 1000) {
+        if (waited_ms >= k_ota_extra_time_ms) {
+            ESP_LOGE(TAG, "New firmware does not work, going back to the previous one");
+            esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+            ESP_LOGE(TAG, "Failed to go back: %s", esp_err_to_name(err));
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
@@ -219,6 +246,29 @@ static void restart_if_failed(const char *what, bool ok)
     }
 }
 
+// Start Matter, and the link between it and the relay.
+//
+// esp_matter::start() also returns ESP_OK if the Matter server inside it did
+// not start. The attributes are then not set up: OnOff can still be on from
+// before the restart, whatever the power-on behavior says. The exchange manager
+// is one of the last things the server sets.
+static void start_matter()
+{
+    esp_err_t err = esp_matter::start(app_event_cb);
+    bool complete = chip::app::InteractionModelEngine::GetInstance()->GetExchangeManager() != nullptr;
+
+    // Restart once. That may help, and it undoes a bad update. If this start
+    // already comes after a crash it did not help, so make do without Matter.
+    if (outlet_started_normally()) {
+        restart_if_failed("Starting Matter", err == ESP_OK && complete);
+    }
+    if (complete) {
+        outlet_restore();
+    } else {
+        ESP_LOGE(TAG, "Matter does not work. The wall switch and the button do");
+    }
+}
+
 extern "C" void app_main()
 {
     // SAFETY: Before anything else, so that nothing can delay or prevent it.
@@ -239,8 +289,7 @@ extern "C" void app_main()
     restart_if_failed("outlet_create", outlet_create(node) == ESP_OK);
 
     init_openthread();
-    restart_if_failed("esp_matter::start", esp_matter::start(app_event_cb) == ESP_OK);
-    outlet_restore();
+    start_matter();
 
     vTaskDelay(pdMS_TO_TICKS(k_ota_confirm_delay_ms));
     confirm_ota_image();

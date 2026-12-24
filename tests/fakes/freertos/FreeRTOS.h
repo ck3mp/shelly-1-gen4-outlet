@@ -21,6 +21,7 @@
 typedef int BaseType_t;
 typedef uint32_t TickType_t;
 
+#define pdFALSE            0
 #define pdTRUE             1
 #define pdPASS             1
 #define portMAX_DELAY      0xffffffffU
@@ -34,3 +35,4 @@ typedef struct {
 
 void portENTER_CRITICAL(portMUX_TYPE *lock);
 void portEXIT_CRITICAL(portMUX_TYPE *lock);
+void portYIELD_FROM_ISR(BaseType_t woken);
