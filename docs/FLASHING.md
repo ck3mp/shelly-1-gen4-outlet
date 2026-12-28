@@ -21,7 +21,7 @@ Either way ends the Shelly warranty.
 
 - A USB-UART adapter that has 3.3 V, such as a CP2102
 - A cable or adapter board from the Shelly's 7 small pins (1.27 mm) to jumper wires (2.54 mm)
-- [esptool](https://github.com/espressif/esptool): `pip install esptool`
+- [esptool](https://github.com/espressif/esptool) 5 or newer: `pip install esptool`
 
 ### 1. Connect
 
@@ -49,37 +49,55 @@ Pin 1 (ESP_DBG_UART) and pin 5 (RESET) stay unconnected. RXD and TXD cross over,
 
 Do this again whenever a command below cannot connect.
 
-### 3. Back up the Shelly firmware
-
-**Do not skip this.** The backup is the only way back. It contains keys that are different for each device and that Shelly Cloud and Shelly's updates need, so make one for every device and keep them apart.
-
-Replace `<PORT>` with the serial port, such as `/dev/cu.usbserial-0001`. The first command shows the MAC address to use in the file name.
+### 3. Back up the Shelly firmware and flash
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> chip_id
+python3 scripts/flash.py
+```
+
+This does all of it, with the newest version in `dist/`:
+
+1. It reads the MAC address.
+2. It saves the Shelly firmware to `flash_backups/shelly-1-gen4-stock-<MAC>.bin` and compares that with the chip. This takes about 15 minutes. If there is already a backup of this device, it keeps that one. If there is other firmware on it too, such as after an install from the web UI, the file is called `mixed` instead of `stock`. It then still holds the keys, but may not be a way back.
+3. It asks before it erases anything. Type `ERASE` to go on.
+4. It erases the chip and flashes the new firmware.
+
+If it stops half way, run it again. If there is more than one serial port, choose one with `--port`. For another version, use `--image`.
+
+**Keep a copy of the backup somewhere safe.** It is the only way back. It contains keys that are different for each device and that Shelly Cloud and Shelly's updates need, so every device needs its own.
+
+Then go on with [step 4](#4-start-it).
+
+<details>
+<summary>The same by hand</summary>
+
+Replace `<PORT>` with the serial port, such as `/dev/cu.usbserial-0001`. The first command shows the MAC address to use in the file name: the long one after `MAC:`, without the colons.
+
+```bash
+esptool --chip esp32c6 --port <PORT> --baud 115200 chip-id
 ```
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 read_flash 0x0 ALL shelly-1-gen4-stock-<MAC>.bin
+esptool --chip esp32c6 --port <PORT> --baud 115200 read-flash 0x0 ALL flash_backups/shelly-1-gen4-stock-<MAC>.bin
 ```
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 verify_flash 0x0 shelly-1-gen4-stock-<MAC>.bin
+esptool --chip esp32c6 --port <PORT> --baud 115200 verify-flash 0x0 flash_backups/shelly-1-gen4-stock-<MAC>.bin
 ```
 
-Reading takes 5 to 10 minutes or more. Go on only if the last command says it verified **8388608 bytes** and ends with **verify OK (digest matched)**. Store the file somewhere safe.
-
-### 4. Flash
+Go on only if the last command says it verified **8388608 bytes** and ends with **Verification successful (digest matched)**.
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 erase_flash
+esptool --chip esp32c6 --port <PORT> --baud 115200 erase-flash
 ```
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 write_flash 0x0 shelly-1-gen4-outlet-vX.Y.Z.bin
+esptool --chip esp32c6 --port <PORT> --baud 115200 write-flash 0x0 dist/shelly-1-gen4-outlet-vX.Y.Z.bin
 ```
 
-### 5. Start it
+</details>
+
+### 4. Start it
 
 1. Remove the bridge between GPIO0 and GND.
 2. Disconnect 3.3 V, wait two seconds, and connect it again.
@@ -103,11 +121,11 @@ To see its log, open the port at 115200 baud, for example with `screen <PORT> 11
 With the device in flash mode, as in step 2, and with the backup of this same device:
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 erase_flash
+esptool --chip esp32c6 --port <PORT> --baud 115200 erase-flash
 ```
 
 ```bash
-esptool.py --chip esp32c6 --port <PORT> --baud 115200 write_flash 0x0 shelly-1-gen4-stock-<MAC>.bin
+esptool --chip esp32c6 --port <PORT> --baud 115200 write-flash 0x0 flash_backups/shelly-1-gen4-stock-<MAC>.bin
 ```
 
 Then remove the bridge and cut the power for a moment. The original project has tested this on three devices: Shelly Cloud and Shelly's own updates worked again.
