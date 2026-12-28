@@ -2,7 +2,7 @@
 
 Firmware that makes a Shelly 1 Gen4 a Matter plug over Thread, for Apple Home and Home Assistant at the same time.
 
-> **Version 0.2.9 is a test version, and has not run on a real device yet.** It is 0.2.7 with a higher number, to return to after the measurement with 0.2.8. It fixes what a code review found in 0.2.6, also in the safety code, so the hardware check on 12 V DC that 0.2.5 passed has to be repeated. The SW terminal still has to be measured on mains voltage. After that comes a week on one real light, before 1.0.0.
+> **Version 0.2.9 is a test version, and has not run on a real device yet.** It is 0.2.7 with a higher number, to return to after the measurement with 0.2.8. It fixes what a code review found in 0.2.6, also in the safety code, so the hardware check on 12 V DC that 0.2.5 passed has to be repeated. The SW terminal has been measured on 240 V: the signal is steady, and a power cut does not count as a press. After that comes a week on one real light, before 1.0.0.
 
 ## What it does
 
