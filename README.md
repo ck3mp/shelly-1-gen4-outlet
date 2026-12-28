@@ -70,4 +70,4 @@ For hardware revision v0.1.2, which is printed on the board.
 
 ## Origin and licence
 
-Based on the [Shelly 1 Gen4 Matter over Thread firmware](https://github.com/automatous-io/shelly-1-gen4-matter-thread) by AUTOMATOUS.IO, cut down to one device and one purpose. Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Not made or supported by Shelly, and not certified by the Connectivity Standards Alliance.
+Based on the [Shelly 1 Gen4 Matter over Thread firmware](https://github.com/automatous-io/shelly-1-gen4-matter-thread) by AUTOMATOUS.IO, cut down to one device and one purpose. [Why this is a separate project](docs/WHY.md) explains why these changes are not a contribution to the original, and what is different. Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Not made or supported by Shelly, and not certified by the Connectivity Standards Alliance.
