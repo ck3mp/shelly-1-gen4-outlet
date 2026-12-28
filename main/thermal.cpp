@@ -28,6 +28,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <sdkconfig.h>
 
 static const char *TAG = "thermal";
 
@@ -51,6 +52,11 @@ static const char *TAG = "thermal";
 // CONFIG_ESP_TASK_WDT_TIMEOUT_S, which resets the chip if polling stops.
 #define TEMP_POLL_INTERVAL_MS 2000
 
+#ifndef CONFIG_ESP_TASK_WDT_PANIC
+#error "CONFIG_ESP_TASK_WDT_PANIC is off. Run `idf.py set-target esp32c6` to apply sdkconfig.defaults"
+#endif
+static_assert(2 * TEMP_POLL_INTERVAL_MS < CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000, "The task watchdog is too fast");
+
 // Consecutive failed readings before the sensor counts as lost.
 #define TEMP_MAX_READ_FAILURES 3
 
@@ -62,10 +68,13 @@ static temperature_sensor_handle_t temp_sensor = NULL;
 static uint32_t over_temp_ms = 0;
 static int read_failures = 0;
 
-// Either one blocks the relay from turning on. sensor_fault starts true:
-// until a reading succeeds there is no overtemp protection.
+// Any of these blocks the relay from turning on. sensor_fault starts true:
+// until a reading succeeds there is no overtemp protection. monitor_fault
+// stays until the next boot: the task does not run, or nothing would notice
+// if it stopped.
 static volatile bool sensor_fault = true;
 static volatile bool over_temp_fault = false;
+static volatile bool monitor_fault = false;
 
 // Only for showing. Nothing here decides anything with it.
 static volatile float last_celsius = NAN;
@@ -74,6 +83,13 @@ static void check_temperature(float temp)
 {
     read_failures = 0;
     if (sensor_fault) {
+        // The first reading since boot, or since the sensor was lost. Whether
+        // the relay was locked off for the heat before that is not known, so
+        // act as if it was. The flag first, so that the lock has no gap.
+        if (temp >= TEMP_CLEAR_CELSIUS) {
+            ESP_LOGW(TAG, "Hot at the first reading, relay locked off");
+            over_temp_fault = true;
+        }
         sensor_fault = false;
         ESP_LOGI(TAG, "Temperature sensor OK, %.1f C", temp);
     }
@@ -144,7 +160,9 @@ static void thermal_monitor_task(void *arg)
     // the relay on with no cutoff.
     esp_err_t err = esp_task_wdt_add(NULL);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to subscribe to the task watchdog: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "No task watchdog, relay locked off: %s", esp_err_to_name(err));
+        monitor_fault = true;
+        relay_set(false);
     }
 
     while (true) {
@@ -192,7 +210,7 @@ esp_err_t thermal_init(void)
     esp_err_t err = start_monitor();
     if (err != ESP_OK) {
         // Nothing is watching the temperature, so keep the relay off.
-        sensor_fault = true;
+        monitor_fault = true;
         relay_set(false);
         status_led_set_fault(true);
         ESP_LOGE(TAG, "Thermal monitor failed to start, relay locked off: %s",
@@ -207,7 +225,7 @@ esp_err_t thermal_init(void)
 
 bool thermal_is_faulted(void)
 {
-    return sensor_fault || over_temp_fault;
+    return sensor_fault || over_temp_fault || monitor_fault;
 }
 
 float thermal_get_celsius(void)

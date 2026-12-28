@@ -48,16 +48,19 @@ constexpr int64_t k_ignore_presses_us = 2000000;
 // anything it does normally, such as pairing or writing an update.
 constexpr uint32_t k_matter_timeout_ms = 60000;
 
-// Smaller changes of the temperature are not reported. The readings are never
-// completely still, and each report is traffic on the Thread network. In
-// 0.01°C, the unit of the attribute.
-constexpr int k_temperature_step = 100;
+// Matter gets work every 2 seconds, so without a problem it is never this late.
+constexpr uint32_t k_matter_late_ms = 10000;
+
+// Smaller changes of the temperature are not reported. The sensor measures in
+// steps of 1°C and keeps moving between two of them, and each report is traffic
+// on the Thread network. In 0.01°C, the unit of the attribute.
+constexpr int k_temperature_step = 200;
 
 static uint16_t outlet_endpoint_id = 0;
 
 // Set by outlet_restore(). Until then the attribute does not switch the relay
-// or follow it. Only used with the Matter stack lock held.
-static bool restored = false;
+// or follow it. Written with the Matter stack lock held.
+static std::atomic<bool> restored{false};
 
 // The work that keeps the attribute up to date also shows that Matter is alive.
 static std::atomic<bool> report_queued{false};
@@ -67,10 +70,6 @@ static std::atomic<TickType_t> last_report{0};
 // held.
 static void report_state(void)
 {
-    if (!restored) {
-        return;
-    }
-
     attribute_t *attribute = attribute::get(outlet_endpoint_id, OnOff::Id, OnOff::Attributes::OnOff::Id);
     esp_matter_attr_val_t val = esp_matter_invalid(NULL);
     bool on = relay_is_on();
@@ -117,8 +116,10 @@ static void report_work(intptr_t arg)
     // Before reading the state, so that a change after that queues new work.
     report_queued = false;
     last_report = xTaskGetTickCount();
-    report_state();
-    report_temperature();
+    if (restored) {
+        report_state();
+        report_temperature();
+    }
 }
 
 static void queue_report(void)
@@ -139,7 +140,14 @@ static void queue_report(void)
 // if a press switched the relay just now.
 static esp_err_t before_command(const chip::app::ConcreteCommandPath &path, chip::TLV::TLVReader &data, void *arg)
 {
-    report_state();
+    if (restored) {
+        report_state();
+    }
+    // SAFETY: Off always works, also if there was no memory to read or change
+    // the attribute. After report_state(), so that Matter still sees a change.
+    if (path.mCommandId == OnOff::Commands::Off::Id || path.mCommandId == OnOff::Commands::OffWithEffect::Id) {
+        relay_set(false);
+    }
     return ESP_OK;
 }
 
@@ -176,17 +184,10 @@ esp_err_t outlet_create(node_t *node)
     return ESP_OK;
 }
 
-// Whether the last reset was a power-on, or a restart by the firmware itself
-// after an update or a factory reset. Everything else is a crash or a problem
-// with the power supply, and the relay may have had a part in it.
-static bool started_normally(void)
+bool outlet_started_normally(void)
 {
     esp_reset_reason_t reason = esp_reset_reason();
-    if (reason == ESP_RST_POWERON || reason == ESP_RST_SW) {
-        return true;
-    }
-    ESP_LOGW(TAG, "Restarted unexpectedly (reset reason %d), the relay stays off", reason);
-    return false;
+    return reason == ESP_RST_POWERON || reason == ESP_RST_SW;
 }
 
 void outlet_restore(void)
@@ -200,7 +201,14 @@ void outlet_restore(void)
         ESP_LOGE(TAG, "No power-on state, the relay stays off: %s", esp_err_to_name(err));
     }
 
-    relay_set_initial(err == ESP_OK && val.val.b && started_normally());
+    // After a crash or a problem with the power it stays off, because the relay
+    // may have had a part in that.
+    bool normal = outlet_started_normally();
+    if (!normal) {
+        ESP_LOGW(TAG, "Restarted unexpectedly (reset reason %d), the relay stays off", esp_reset_reason());
+    }
+
+    relay_set_initial(err == ESP_OK && val.val.b && normal);
     restored = true;
     report_state();
 }
@@ -232,16 +240,33 @@ void outlet_toggle(void)
     queue_report();
 }
 
+void outlet_turn_off(void)
+{
+    relay_set(false);
+    queue_report();
+}
+
+// How long ago Matter did the work it was given. Counts from boot until Matter
+// has started. Read in this order: a report in between must not make the
+// difference negative, which would look like a very long time.
+static TickType_t since_last_report(void)
+{
+    TickType_t since = last_report;
+    TickType_t now = xTaskGetTickCount();
+    return now - since;
+}
+
+bool outlet_matter_works(void)
+{
+    return restored && since_last_report() < pdMS_TO_TICKS(k_matter_late_ms);
+}
+
 void outlet_poll(void)
 {
     queue_report();
 
-    // Counts from boot until Matter has started, so this also covers a start
-    // that never finishes. Read in this order: a report in between must not
-    // make the difference negative, which would look like a very long time.
-    TickType_t since = last_report;
-    TickType_t now = xTaskGetTickCount();
-    if (now - since > pdMS_TO_TICKS(k_matter_timeout_ms)) {
+    // This also covers a start that never finishes.
+    if (since_last_report() > pdMS_TO_TICKS(k_matter_timeout_ms)) {
         ESP_LOGE(TAG, "Matter does not respond, restarting");
         abort();
     }

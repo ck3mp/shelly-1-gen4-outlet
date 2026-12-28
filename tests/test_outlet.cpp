@@ -107,6 +107,45 @@ TEST("a press right after a command counts")
     CHECK(!shown_on());
 }
 
+TEST("Off works even if there is no memory to look at the attribute")
+{
+    boot();
+    set_out_of_memory(true);
+    press_button();
+    run_for(100);
+    CHECK(relay_on() && !shown_on());
+    send_command(COMMAND_OFF);
+    CHECK(!relay_on());
+    press_button();
+    CHECK(relay_on());
+    send_command(COMMAND_OFF_WITH_EFFECT);
+    CHECK(!relay_on());
+}
+
+TEST("only OnOff switches the relay, and only CurrentMode sets the switch type")
+{
+    boot();
+    for (uint32_t id : { 0x4000, 0x4001, 0x4002, 0x4003 }) { // The rest of the OnOff cluster
+        CHECK(change_other_attribute(0x0006, id, 1));
+    }
+    CHECK(change_other_attribute(0x0003, 0x0000, 10)); // IdentifyTime
+    CHECK_EQ(relay_changes(), 0);
+    CHECK(change_other_attribute(0x0050, 0x0004, 1)); // StartUpMode
+    CHECK_EQ(saved_switch_type(), -1);
+}
+
+TEST("removed from the last controller: can be paired again")
+{
+    boot();
+    pair();
+    pair();
+    CHECK(!can_be_paired());
+    remove_from_controller();
+    CHECK(!can_be_paired());
+    remove_from_controller();
+    CHECK(can_be_paired());
+}
+
 TEST("power-on state: off unless a controller changes it")
 {
     boot();
@@ -205,23 +244,23 @@ TEST("temperature: controllers see it soon after the start, and see it change")
     CHECK_EQ(shown_temperature(), -350);
 }
 
-TEST("temperature: changes of less than a degree are not reported")
+TEST("temperature: changes of less than 2 degrees are not reported")
 {
     set_temperature(40);
     boot();
     CHECK_EQ(temperature_reports(), 1);
     for (int i = 0; i < 50; i++) {
-        set_temperature(i % 2 ? 40.9 : 39.1);
+        set_temperature(i % 2 ? 41 : 39); // As the sensor does, only more
         run_for(2000);
     }
     CHECK_EQ(temperature_reports(), 1);
-    // Slow changes add up, so what is shown is never a degree off.
+    // Slow changes add up, so what is shown is never 2 degrees off.
     for (float celsius = 40; celsius < 50; celsius += 0.25) {
         set_temperature(celsius);
         run_for(2100);
-        CHECK(abs(shown_temperature() - (int)(celsius * 100)) < 100);
+        CHECK(abs(shown_temperature() - (int)(celsius * 100)) < 200);
     }
-    CHECK(temperature_reports() <= 11);
+    CHECK(temperature_reports() >= 5 && temperature_reports() <= 6);
 }
 
 TEST("temperature: unknown while the sensor does not work")

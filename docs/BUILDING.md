@@ -30,7 +30,7 @@ The files for each way onto a device are now in `dist/`:
 tests/run.sh
 ```
 
-This runs the firmware's own code on your computer, against a simulated device, and needs only a C++ compiler. GitHub does the same on every push. It covers the switch, the button, and everything that switches the relay off or keeps it off. It does not cover the hardware, Matter itself, or `app_main.cpp`, and so not the undoing of a bad update either.
+This runs the firmware's own code on your computer, against a simulated device, and needs only a C++ compiler. GitHub does the same on every push. It covers the switch, the button, when an update is kept, and everything that switches the relay off or keeps it off. It does not cover the hardware, Matter itself, or the bootloader, which is what puts the old version back.
 
 ## Make a new version
 
@@ -51,6 +51,7 @@ After a change to `sdkconfig.defaults`, run `idf.py set-target esp32c6` first. T
 | `main/board.h` | Pins |
 | `main/CHIPProjectConfig.h` | Names and version |
 | `tests/` | The tests. `device.*` is the simulated device, `fakes/` stands in for ESP-IDF and Matter |
+| `bootloader_components/` | Switches the relay off in the bootloader. An update through Home Assistant does not replace it |
 | `sdkconfig.defaults` | Settings for Thread, Matter and the chip |
 | `partitions.csv` | Flash layout, the same as the Shelly firmware's |
 | `dependencies.lock` | Versions of the libraries the build downloads |

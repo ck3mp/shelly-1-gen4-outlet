@@ -128,6 +128,17 @@ TEST("latching: bouncing contacts count as one flip")
     }
 }
 
+TEST("short noise pulses that keep coming do not add up to a press")
+{
+    boot();
+    check_toggles(0, [] {
+        for (int i = 0; i < 10; i++) {
+            push_switch(20);
+            run_for(20);
+        }
+    });
+}
+
 TEST("latching: noise up to 40 ms does not count")
 {
     boot_latching();
@@ -226,12 +237,102 @@ TEST("button: toggles when pressed, not when released")
     CHECK(!relay_on());
 }
 
-TEST("button: resets to factory settings on release after a long hold")
+TEST("button: resets to factory settings on release after 10 seconds")
 {
     boot();
     press_button();
-    hold_button_until_long_press();
+    CHECK(relay_on());
+    hold_button(9900);
+    CHECK(relay_on());
+    hold_button(1000);
     CHECK_EQ(factory_resets(), 0);
+    run_for(0);
+    CHECK(!relay_on() && !shown_on()); // Off again, to show that it has been long enough
     release_button();
+    run_for(0);
     CHECK_EQ(factory_resets(), 1);
+}
+
+TEST("button: a shorter hold does not reset anything")
+{
+    boot();
+    press_button();
+    hold_button(9000);
+    release_button();
+    run_for(20000);
+    press_button();
+    release_button();
+    run_for(100);
+    CHECK_EQ(factory_resets(), 0);
+}
+
+TEST("button: a factory reset while Matter hangs is not half done")
+{
+    boot();
+    set_matter_hangs(true);
+    press_button();
+    hold_button(11000);
+    release_button();
+    run_for(5000);
+    CHECK_EQ(factory_resets(), 0);
+    set_matter_hangs(false);
+    run_for(100);
+    CHECK_EQ(factory_resets(), 1);
+}
+
+TEST("button: a factory reset before Matter has started does nothing at all")
+{
+    conditions.matter_start_ms = 20000;
+    power_on();
+    run_for(3000);
+    press_button();
+    hold_button(11000);
+    release_button();
+    CHECK_EQ(factory_resets(), 0);
+    run_for(20000);
+    press_button(); // Nor does the next press, once it has
+    release_button();
+    run_for(100);
+    CHECK_EQ(factory_resets(), 0);
+}
+
+TEST("60 presses in a row turn it on, then one every 30 seconds")
+{
+    boot();
+    for (int i = 0; i < 60; i++) {
+        press_button();
+        CHECK(relay_on());
+        press_button();
+        CHECK(!relay_on());
+    }
+    press_button();
+    CHECK(!relay_on());
+    CHECK(send_command(COMMAND_ON)); // Turned on another way, a press still turns it off
+    press_button();
+    CHECK(!relay_on());
+    run_for(30000);
+    press_button();
+    CHECK(relay_on());
+    press_button();
+    press_button();
+    CHECK(!relay_on());
+}
+
+TEST("a fault on the SW wiring cannot switch the relay without end")
+{
+    conditions.saved_switch_type = 1;
+    boot();
+    for (int i = 0; i < 6 * 600; i++) { // 10 minutes of 10 Hz
+        set_switch(i % 2 == 0);
+        run_for(166);
+    }
+    CHECK(relay_changes() <= 2 * (60 + 20 + 1));
+    CHECK(send_command(COMMAND_ON)); // Controllers still can
+    CHECK(relay_on());
+    CHECK(send_command(COMMAND_OFF));
+    set_switch(false);
+    run_for(31000);
+    int before = relay_changes();
+    push_switch(100);
+    CHECK_EQ(relay_changes() - before, 1); // And one press counts again
 }

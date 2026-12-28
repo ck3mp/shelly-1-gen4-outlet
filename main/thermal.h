@@ -28,14 +28,16 @@
 // reading, and spawns a background task that polls the temperature every
 // 2 seconds.
 //
-// There are two faults:
-//   - Overtemp: the board exceeds 75°C sustained for 10 seconds. Clears
-//     when the temperature drops below 65°C.
-//   - Sensor: the temperature cannot be read, because the sensor or the
-//     task did not start or 3 readings in a row failed. Clears on the next
-//     good reading. Also active from boot until the first good reading.
+// There are three faults:
+//   - Overtemp: the board exceeds 75°C sustained for 10 seconds, or is at
+//     65°C or more at the first reading after a start. Clears when the
+//     temperature drops below 65°C.
+//   - Sensor: 3 readings in a row failed. Clears on the next good reading.
+//     Also active from boot until the first good reading.
+//   - Monitor: the sensor, the task or its watchdog did not start. Stays
+//     until the next boot.
 //
-// On either fault, the thermal monitor will:
+// On any fault, the thermal monitor will:
 //   1. Set the thermal fault flag, blocking further relay-on commands
 //      until the fault clears (no manual reset needed).
 //   2. Drive the relay off (via relay_set(false)).
@@ -54,7 +56,7 @@
 // the next boot.
 esp_err_t thermal_init(void);
 
-// Returns true while either thermal fault is active. Used by relay control
+// Returns true while any thermal fault is active. Used by relay control
 // code to refuse turn-on requests.
 //
 // Safe to call from any task.

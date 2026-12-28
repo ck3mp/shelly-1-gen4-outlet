@@ -24,8 +24,10 @@
 #include <esp_attr.h>
 #include <esp_log.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
+#include <sdkconfig.h>
 #include <soc/gpio_reg.h>
 
 // SAFETY: This module is the only code that switches the relay. See relay.h
@@ -42,6 +44,30 @@ static portMUX_TYPE relay_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool ready = false;     // relay_init() succeeded, not restarting
 static volatile bool energized = false;
 static bool switched = false;           // Since boot
+
+// Limits how often presses can turn the relay on. Nobody presses this often,
+// but a fault on the SW wiring can, and would wear out the relay and the flash
+// within days. Up to k_turn_ons at once, and then one more every
+// k_turn_on_every_us. Under relay_lock.
+constexpr int k_turn_ons = 60;
+constexpr int64_t k_turn_on_every_us = 30000000;
+static int turn_ons_left = k_turn_ons;
+static int64_t turn_ons_counted_us = 0;
+
+// Whether a press may turn the relay on now. Call with relay_lock held.
+static bool take_turn_on(int64_t now_us)
+{
+    int64_t earned = (now_us - turn_ons_counted_us) / k_turn_on_every_us;
+    if (earned > 0) {
+        turn_ons_counted_us += earned * k_turn_on_every_us;
+        turn_ons_left = earned < k_turn_ons - turn_ons_left ? turn_ons_left + (int)earned : k_turn_ons;
+    }
+    if (turn_ons_left == 0) {
+        return false;
+    }
+    turn_ons_left--;
+    return true;
+}
 
 // The only place that can turn the relay on. Call with relay_lock held.
 static esp_err_t switch_to(bool power)
@@ -63,6 +89,8 @@ static esp_err_t log_result(bool power, esp_err_t err)
         ESP_LOGI(TAG, "Relay %s", power ? "ON" : "OFF");
     } else if (err == ESP_ERR_INVALID_STATE) {
         ESP_LOGW(TAG, "Relay locked off, turn-on refused");
+    } else if (err == ESP_ERR_NOT_ALLOWED) {
+        ESP_LOGW(TAG, "Too many presses, turn-on refused. Is the SW wiring OK?");
     } else {
         ESP_LOGE(TAG, "Failed to switch the relay: %s", esp_err_to_name(err));
     }
@@ -86,6 +114,10 @@ static void relay_shutdown(void)
 // CMakeLists.txt. Anything can be broken at this point, so it is in RAM and
 // only writes one register.
 static_assert(RELAY_GPIO < 32, "GPIO_OUT_W1TC_REG only covers GPIO0 to GPIO31");
+// The part of ESP-IDF that runs before this has to be in RAM as well.
+#ifndef CONFIG_ESP_PANIC_HANDLER_IRAM
+#error "CONFIG_ESP_PANIC_HANDLER_IRAM is off. Run `idf.py set-target esp32c6` to apply sdkconfig.defaults"
+#endif
 extern "C" void __real_esp_panic_handler(void *info);
 extern "C" void IRAM_ATTR __wrap_esp_panic_handler(void *info)
 {
@@ -144,9 +176,11 @@ esp_err_t relay_set(bool power)
 
 esp_err_t relay_toggle(void)
 {
+    int64_t now_us = esp_timer_get_time();
+
     portENTER_CRITICAL(&relay_lock);
     bool power = !energized;
-    esp_err_t err = switch_to(power);
+    esp_err_t err = !power || take_turn_on(now_us) ? switch_to(power) : ESP_ERR_NOT_ALLOWED;
     portEXIT_CRITICAL(&relay_lock);
 
     return log_result(power, err);

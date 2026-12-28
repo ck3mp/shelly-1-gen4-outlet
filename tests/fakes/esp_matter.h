@@ -28,11 +28,13 @@ class CHIP_ERROR {
 public:
     explicit CHIP_ERROR(int value) : value(value) {}
     bool operator!=(const CHIP_ERROR &other) const { return value != other.value; }
+    const char *Format() const { return "error"; }
 
 private:
     int value;
 };
-#define CHIP_NO_ERROR CHIP_ERROR(0)
+#define CHIP_NO_ERROR     CHIP_ERROR(0)
+#define CHIP_ERROR_FORMAT "s"
 
 namespace chip {
 
@@ -59,9 +61,15 @@ enum class Status { Success, InvalidCommand };
 
 namespace app {
 
-struct ConcreteCommandPath {};
+struct ConcreteCommandPath {
+    uint32_t mCommandId;
+};
 
 namespace Clusters {
+
+namespace Identify {
+enum class EffectIdentifierEnum : uint8_t { kBlink = 0x00, kFinishEffect = 0xFE, kStopEffect = 0xFF };
+} // namespace Identify
 
 namespace OnOff {
 constexpr uint32_t Id = 0x0006;
@@ -69,6 +77,14 @@ enum class StartUpOnOffEnum : uint8_t { kOff = 0, kOn = 1, kToggle = 2 };
 namespace Attributes::OnOff {
 constexpr uint32_t Id = 0x0000;
 } // namespace Attributes::OnOff
+namespace Commands {
+namespace Off {
+constexpr uint32_t Id = 0x00;
+} // namespace Off
+namespace OffWithEffect {
+constexpr uint32_t Id = 0x40;
+} // namespace OffWithEffect
+} // namespace Commands
 } // namespace OnOff
 
 namespace ModeSelect {
@@ -121,9 +137,24 @@ public:
     CHIP_ERROR ScheduleWork(void (*work)(intptr_t), intptr_t arg = 0);
 };
 PlatformManager &PlatformMgr();
+
+class ConnectivityManager {
+public:
+    bool IsThreadAttached() const;
+};
+ConnectivityManager &ConnectivityMgr();
+
+namespace DeviceEventType {
+enum { kThreadStateChange, kCommissioningWindowOpened, kCommissioningWindowClosed, kFabricRemoved };
+} // namespace DeviceEventType
+struct ChipDeviceEvent {
+    int Type;
+};
 } // namespace DeviceLayer
 
 } // namespace chip
+
+using chip::DeviceLayer::ChipDeviceEvent;
 
 // --- ESP-Matter ---
 
@@ -177,6 +208,13 @@ typedef struct FakeCommand command_t;
 
 bool is_started();
 esp_err_t factory_reset();
+esp_err_t start(void (*callback)(const ChipDeviceEvent *event, intptr_t arg), intptr_t arg = 0);
+
+namespace identification {
+enum callback_type_t { START, STOP, EFFECT };
+typedef esp_err_t (*callback_t)(callback_type_t type, uint16_t endpoint_id, uint8_t effect_id, uint8_t effect_variant,
+                                void *priv_data);
+} // namespace identification
 
 namespace lock {
 class ScopedChipStackLock {
@@ -187,11 +225,21 @@ public:
 } // namespace lock
 
 namespace attribute {
+enum callback_type_t { PRE_UPDATE, POST_UPDATE, READ, WRITE };
+typedef esp_err_t (*callback_t)(callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id,
+                                esp_matter_attr_val_t *val, void *priv_data);
 attribute_t *get(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id);
 attribute_t *get(cluster_t *cluster, uint32_t attribute_id);
 esp_err_t get_val(attribute_t *attribute, esp_matter_attr_val_t *val);
 esp_err_t report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id, esp_matter_attr_val_t *val);
 } // namespace attribute
+
+namespace node {
+typedef struct config {
+} config_t;
+node_t *create(config_t *config, attribute::callback_t attribute_callback,
+               identification::callback_t identification_callback);
+} // namespace node
 
 namespace command {
 typedef esp_err_t (*callback_t)(const chip::app::ConcreteCommandPath &path, chip::TLV::TLVReader &data, void *arg);

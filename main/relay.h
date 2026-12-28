@@ -59,8 +59,10 @@
 //      drives the GPIO LOW. After the restart the relay stays off, whatever
 //      the power-on behavior says; see outlet_restore().
 //      What is left: a reset that skips the panic handler, such as a CPU
-//      lockup, can leave an energized relay ON until relay_init() runs,
-//      which is bounded by the boot time.
+//      lockup, can leave an energized relay ON until the bootloader drives
+//      the GPIO LOW as its first action, see bootloader_components/relay_off.
+//      Updates do not replace the bootloader: on a device whose bootloader
+//      is from before 0.2.7 it stays ON until relay_init() runs.
 //
 // Any change that touches relay control must preserve these
 // invariants. In particular:
@@ -86,9 +88,10 @@ esp_err_t relay_init(void);
 // or an error code from the GPIO driver.
 esp_err_t relay_set(bool power);
 
-// Turn the relay on if it is off, and off if it is on.
+// Turn the relay on if it is off, and off if it is on. For presses: turning on
+// this way is limited, to 60 times in a row and then once every 30 seconds.
 //
-// Returns the same as relay_set().
+// Returns the same as relay_set(), or ESP_ERR_NOT_ALLOWED at that limit.
 esp_err_t relay_toggle(void);
 
 // Set the state to start with. Does nothing if the relay has been switched

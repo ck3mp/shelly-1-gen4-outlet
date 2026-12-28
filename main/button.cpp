@@ -25,6 +25,7 @@
 #include <esp_log.h>
 #include <esp_matter.h>
 #include <iot_button.h>
+#include <platform/PlatformManager.h>
 
 static const char *TAG = "button";
 
@@ -48,15 +49,27 @@ static void button_held_cb(void *arg, void *data)
     if (!reset_on_release) {
         ESP_LOGW(TAG, "Release the button for a factory reset");
         reset_on_release = true;
+        // The start of this press toggled the relay, which was not the point.
+        outlet_turn_off();
     }
+}
+
+// Runs on the Matter task, so that all of it happens or none of it. If Matter
+// hangs, the device restarts within a minute and the reset can be tried again.
+static void factory_reset_work(intptr_t arg)
+{
+    ESP_LOGW(TAG, "Factory reset");
+    esp_matter::factory_reset();
 }
 
 static void button_up_cb(void *arg, void *data)
 {
     if (reset_on_release) {
         reset_on_release = false;
-        ESP_LOGW(TAG, "Factory reset");
-        esp_matter::factory_reset();
+        if (!esp_matter::is_started() ||
+            chip::DeviceLayer::PlatformMgr().ScheduleWork(factory_reset_work) != CHIP_NO_ERROR) {
+            ESP_LOGE(TAG, "No factory reset, Matter is not ready for it");
+        }
     }
 }
 

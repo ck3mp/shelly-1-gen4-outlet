@@ -19,21 +19,18 @@
 #include "device.h"
 
 #include "../main/board.h"
-#include "../main/button.h"
-#include "../main/outlet.h"
-#include "../main/relay.h"
-#include "../main/status_led.h"
-#include "../main/switch_input.h"
-#include "../main/thermal.h"
 
+#include <app/InteractionModelEngine.h>
+#include <app/server/Server.h>
 #include <button_gpio.h>
 #include <driver/temperature_sensor.h>
 #include <esp_log.h>
+#include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
-#include <nvs.h>
+#include <nvs_flash.h>
 #include <soc/gpio_reg.h>
 
 #include <algorithm>
@@ -127,6 +124,7 @@ static thread_local Task *this_task = nullptr;
 static std::mutex switch_mutex;
 static std::condition_variable test_turn;
 static int critical_sections = 0;
+static int64_t next_tick_us() { return (now_us / k_tick_us + 1) * k_tick_us; }
 
 // The task watchdog
 constexpr int64_t k_watchdog_us = 5000000;
@@ -167,8 +165,13 @@ static void run_task(Task *task)
     switch_to(nullptr);
 }
 
+static bool interrupt_waits_for_tick();
+
 BaseType_t xTaskCreate(void (*function)(void *), const char *name, uint32_t stack, void *arg, int priority, void *handle)
 {
+    if (conditions.no_memory_for_monitor && std::string(name) == "thermal_monitor") {
+        return pdFALSE;
+    }
     Task *task = new Task{ function, arg, now_us, nullptr, false, {} };
     tasks.push_back(task);
     std::thread(run_task, task).detach();
@@ -191,6 +194,9 @@ void run_for(double ms)
             }
             next_wake_us = std::min(next_wake_us, task->wake_us);
         }
+        if (interrupt_waits_for_tick()) {
+            next_wake_us = std::min(next_wake_us, next_tick_us());
+        }
         if (next != nullptr) {
             switch_to(next);
         } else if (next_wake_us <= end_us) {
@@ -199,8 +205,7 @@ void run_for(double ms)
             break;
         }
         if (watchdog_used && now_us - watchdog_reset_us > k_watchdog_us) {
-            fail("The task watchdog ran out");
-            end_test();
+            abort(); // The task watchdog
         }
     }
     now_us = end_us;
@@ -229,6 +234,9 @@ void portEXIT_CRITICAL(portMUX_TYPE *lock)
 
 esp_err_t esp_task_wdt_add(void *task)
 {
+    if (conditions.watchdog_fails) {
+        return ESP_ERR_NO_MEM;
+    }
     watchdog_used = true;
     watchdog_reset_us = now_us;
     return ESP_OK;
@@ -243,9 +251,13 @@ esp_err_t esp_task_wdt_reset()
 struct FakeQueue {
     size_t length;
     std::deque<uint32_t> items;
+    int64_t seen_us; // From when a waiting task runs
 };
 
-QueueHandle_t xQueueCreate(int length, int item_size) { return new FakeQueue{ (size_t)length, {} }; }
+// An interrupt handler put something into this queue and still runs.
+static FakeQueue *sent_from_interrupt = nullptr;
+
+QueueHandle_t xQueueCreate(int length, int item_size) { return new FakeQueue{ (size_t)length, {}, 0 }; }
 
 BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
 {
@@ -258,13 +270,34 @@ BaseType_t xQueueSend(QueueHandle_t queue, const void *item, TickType_t wait)
 
 BaseType_t xQueueSendFromISR(QueueHandle_t queue, const void *item, BaseType_t *woken)
 {
+    if (queue->items.empty()) {
+        // Unless the handler yields, the task only gets its turn at the next tick.
+        queue->seen_us = next_tick_us();
+        sent_from_interrupt = queue;
+        if (woken != nullptr) {
+            *woken = pdTRUE;
+        }
+    }
     return xQueueSend(queue, item, 0);
+}
+
+static bool interrupt_waits_for_tick()
+{
+    return sent_from_interrupt != nullptr && sent_from_interrupt->seen_us > now_us;
+}
+
+void portYIELD_FROM_ISR(BaseType_t woken)
+{
+    if (woken && sent_from_interrupt != nullptr) {
+        sent_from_interrupt->seen_us = now_us;
+    }
 }
 
 BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
 {
     if (queue->items.empty() && wait != 0) {
-        wait_until(wait == portMAX_DELAY ? k_never : now_us + wait * k_tick_us, [=] { return !queue->items.empty(); });
+        wait_until(wait == portMAX_DELAY ? k_never : now_us + wait * k_tick_us,
+                   [=] { return !queue->items.empty() && now_us >= queue->seen_us; });
     }
     if (queue->items.empty()) {
         return 0;
@@ -276,12 +309,15 @@ BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t wait)
 
 // --- Chip ---
 
-static std::map<int, int> pin_levels;
+static std::map<int, int> pin_levels; // Of an output, what it is set to
+static std::map<int, gpio_mode_t> pin_modes;
+static gpio_int_type_t switch_interrupt_type = GPIO_INTR_DISABLE;
 static int relay_pin_changes = 0;
 static void (*switch_interrupt)(void *) = nullptr;
 static std::vector<shutdown_handler_t> shutdown_handlers;
 static float temperature = 40;
 static bool sensor_fails = false;
+static bool sensor_hangs = false;
 
 static void set_pin(int pin, int level)
 {
@@ -300,7 +336,21 @@ esp_err_t gpio_config(const gpio_config_t *config)
     if (is_relay && pin_levels[RELAY_GPIO] != 0) {
         fail("The relay output is enabled while it is high");
     }
-    return is_relay && conditions.relay_pin_fails ? ESP_FAIL : ESP_OK;
+    if (is_relay && conditions.relay_pin_fails) {
+        return ESP_FAIL;
+    }
+    for (int pin = 0; pin < 32; pin++) {
+        if (config->pin_bit_mask & (1ULL << pin)) {
+            pin_modes[pin] = config->mode;
+        }
+    }
+    if (config->pin_bit_mask == 1ULL << SWITCH_INPUT_GPIO) {
+        if (config->mode != GPIO_MODE_INPUT) {
+            fail("The SW pin is not an input");
+        }
+        switch_interrupt_type = config->intr_type;
+    }
+    return ESP_OK;
 }
 
 esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
@@ -310,10 +360,19 @@ esp_err_t gpio_set_level(gpio_num_t pin, uint32_t level)
 }
 
 int gpio_get_level(gpio_num_t pin) { return pin_levels[pin]; }
-esp_err_t gpio_install_isr_service(int flags) { return ESP_ERR_INVALID_STATE; } // Already installed
+static bool isr_service_installed = false;
+
+esp_err_t gpio_install_isr_service(int flags)
+{
+    isr_service_installed = true;
+    return ESP_OK;
+}
 
 esp_err_t gpio_isr_handler_add(gpio_num_t pin, void (*handler)(void *), void *arg)
 {
+    if (!isr_service_installed) {
+        return ESP_ERR_INVALID_STATE;
+    }
     switch_interrupt = handler;
     return ESP_OK;
 }
@@ -346,10 +405,16 @@ esp_err_t temperature_sensor_install(const temperature_sensor_config_t *config, 
     return conditions.sensor_missing ? ESP_FAIL : ESP_OK;
 }
 
-esp_err_t temperature_sensor_enable(temperature_sensor_handle_t sensor) { return ESP_OK; }
+esp_err_t temperature_sensor_enable(temperature_sensor_handle_t sensor)
+{
+    return conditions.sensor_cannot_be_enabled ? ESP_FAIL : ESP_OK;
+}
 
 esp_err_t temperature_sensor_get_celsius(temperature_sensor_handle_t sensor, float *celsius)
 {
+    if (sensor_hangs) {
+        wait_until(k_never);
+    }
     *celsius = temperature;
     return sensor_fails ? ESP_FAIL : ESP_OK;
 }
@@ -370,9 +435,45 @@ bool fake_log_enabled()
     return enabled;
 }
 
+// --- Updates ---
+
+static bool update_kept = false;
+static bool update_undone = false;
+
+const esp_partition_t *esp_ota_get_running_partition() { return nullptr; }
+
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition, esp_ota_img_states_t *state)
+{
+    *state = conditions.new_update && !update_kept ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID;
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_mark_app_valid_cancel_rollback()
+{
+    if (!conditions.new_update) {
+        fail("There is no update to keep");
+    }
+    update_kept = true;
+    return ESP_OK;
+}
+
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot()
+{
+    update_undone = true;
+    begin_restart();
+    wait_until(k_never); // The device restarts here
+    return ESP_FAIL;
+}
+
+bool keeps_update() { return update_kept; }
+bool undoes_update() { return update_undone; }
+
 // --- Storage ---
 
 static std::map<std::string, uint8_t> storage;
+
+esp_err_t nvs_flash_init() { return ESP_OK; }
+esp_err_t nvs_flash_erase() { return ESP_OK; }
 
 esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
 {
@@ -413,12 +514,18 @@ size_t fake_strlcpy(char *to, const char *from, size_t size)
 
 struct FakeButton {
     void (*callbacks[3])(void *, void *);
+    int long_press_ms;
+    double pressed_ms;
 };
 static FakeButton the_button;
 
 esp_err_t iot_button_new_gpio_device(const button_config_t *config, const button_gpio_config_t *gpio_config,
                                      button_handle_t *button)
 {
+    if (gpio_config->gpio_num != BUTTON_GPIO || gpio_config->active_level != BUTTON_ACTIVE_LEVEL) {
+        fail("The button is on another pin, or the other way round");
+    }
+    the_button.long_press_ms = config->long_press_time;
     *button = &the_button;
     return ESP_OK;
 }
@@ -430,9 +537,25 @@ esp_err_t iot_button_register_cb(button_handle_t button, button_event_t event, v
     return ESP_OK;
 }
 
-void press_button() { the_button.callbacks[BUTTON_PRESS_DOWN](nullptr, nullptr); }
+void press_button()
+{
+    the_button.pressed_ms = now_ms();
+    the_button.callbacks[BUTTON_PRESS_DOWN](nullptr, nullptr);
+}
+
 void release_button() { the_button.callbacks[BUTTON_PRESS_UP](nullptr, nullptr); }
-void hold_button_until_long_press() { the_button.callbacks[BUTTON_LONG_PRESS_HOLD](nullptr, nullptr); }
+
+void hold_button(double ms)
+{
+    // The driver keeps repeating the long press.
+    double end = now_ms() + ms;
+    while (now_ms() < end) {
+        run_for(20);
+        if (now_ms() - the_button.pressed_ms >= the_button.long_press_ms) {
+            the_button.callbacks[BUTTON_LONG_PRESS_HOLD](nullptr, nullptr);
+        }
+    }
+}
 
 // --- Matter ---
 
@@ -461,17 +584,23 @@ static FakeAttribute on_off = { OnOff::Id, {} };
 static FakeAttribute current_mode = { ModeSelect::Id, {} };
 static FakeAttribute measured_value = { TemperatureMeasurement::Id, {} };
 static int temperature_report_count = 0;
-static FakeCommand commands[3];
+static FakeCommand commands[4];
 static ModeSelect::SupportedModesManager *modes;
 static nullable<uint8_t> start_up_on_off;
 
 static bool matter_started = false;
+static bool out_of_memory = false;
+static esp_matter::attribute::callback_t attribute_callback;
+static void (*event_callback)(const ChipDeviceEvent *event, intptr_t arg);
 static bool matter_hangs = false;
 static bool matter_queue_full = false;
 static std::deque<std::pair<void (*)(intptr_t), intptr_t>> matter_queue;
 static bool on_matter_task = false;
 static int stack_locks = 0;
 static int factory_reset_count = 0;
+static bool thread_attached = false;
+static int fabric_count = 0;
+static bool pairing_window_open = false;
 
 esp_matter_attr_val_t esp_matter_invalid(void *val) { return {}; }
 
@@ -527,6 +656,42 @@ CHIP_ERROR chip::DeviceLayer::PlatformManager::ScheduleWork(void (*work)(intptr_
     return CHIP_NO_ERROR;
 }
 
+chip::DeviceLayer::ConnectivityManager &chip::DeviceLayer::ConnectivityMgr()
+{
+    static ConnectivityManager manager;
+    return manager;
+}
+
+bool chip::DeviceLayer::ConnectivityManager::IsThreadAttached() const { return thread_attached; }
+
+chip::Server &chip::Server::GetInstance()
+{
+    static Server server;
+    return server;
+}
+
+int chip::FabricTable::FabricCount() const { return fabric_count; }
+bool chip::CommissioningWindowManager::IsCommissioningWindowOpen() const { return pairing_window_open; }
+
+CHIP_ERROR chip::CommissioningWindowManager::OpenBasicCommissioningWindow(System::Clock::Seconds16 timeout,
+                                                                          CommissioningWindowAdvertisement mode)
+{
+    pairing_window_open = true;
+    return CHIP_NO_ERROR;
+}
+
+chip::app::InteractionModelEngine *chip::app::InteractionModelEngine::GetInstance()
+{
+    static InteractionModelEngine engine;
+    return &engine;
+}
+
+chip::Messaging::ExchangeManager *chip::app::InteractionModelEngine::GetExchangeManager() const
+{
+    static Messaging::ExchangeManager manager;
+    return matter_started && !conditions.matter_server_fails ? &manager : nullptr;
+}
+
 static void check_stack_lock()
 {
     if (!on_matter_task && stack_locks == 0) {
@@ -540,9 +705,12 @@ static esp_err_t update(FakeAttribute &attribute, uint32_t attribute_id, esp_mat
     if (val.val.u8 == attribute.val.val.u8) {
         return ESP_OK;
     }
-    esp_err_t err = outlet_attribute_update(k_plug_id, attribute.cluster_id, attribute_id, &val);
+    esp_err_t err = attribute_callback(esp_matter::attribute::PRE_UPDATE, k_plug_id, attribute.cluster_id, attribute_id,
+                                       &val, nullptr);
     if (err == ESP_OK) {
         attribute.val = val;
+        attribute_callback(esp_matter::attribute::POST_UPDATE, k_plug_id, attribute.cluster_id, attribute_id, &val,
+                           nullptr);
     }
     return err;
 }
@@ -561,8 +729,35 @@ bool is_started() { return matter_started; }
 
 esp_err_t factory_reset()
 {
+    if (!on_matter_task) {
+        fail("A factory reset outside of the Matter task");
+    }
     factory_reset_count++;
     return ESP_OK;
+}
+
+node_t *node::create(config_t *config, attribute::callback_t attribute_change, identification::callback_t identify)
+{
+    attribute_callback = attribute_change;
+    return &::node;
+}
+
+// The real one also returns ESP_OK if the Matter server inside it fails.
+esp_err_t start(void (*callback)(const ChipDeviceEvent *event, intptr_t arg), intptr_t arg)
+{
+    event_callback = callback;
+    if (conditions.matter_never_starts) {
+        wait_until(k_never);
+    }
+    vTaskDelay(pdMS_TO_TICKS(conditions.matter_start_ms));
+    if (!conditions.matter_server_fails) {
+        as_matter([] { return update_on_off(conditions.power_on_state); });
+    }
+    matter_started = true;
+    if (conditions.restore_delay_ms > 0) {
+        vTaskDelay(pdMS_TO_TICKS(conditions.restore_delay_ms));
+    }
+    return conditions.matter_start_error;
 }
 
 lock::ScopedChipStackLock::ScopedChipStackLock(uint32_t ticks_to_wait)
@@ -604,6 +799,9 @@ esp_err_t attribute::get_val(attribute_t *attribute, esp_matter_attr_val_t *val)
     if (matter_started) {
         check_stack_lock();
     }
+    if (out_of_memory) {
+        return ESP_ERR_NO_MEM;
+    }
     *val = attribute->val;
     return ESP_OK;
 }
@@ -623,7 +821,7 @@ esp_err_t attribute::report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t 
 }
 
 command_t *command::get_first(cluster_t *cluster) { return cluster == &on_off_cluster ? &commands[0] : nullptr; }
-command_t *command::get_next(command_t *command) { return command == &commands[2] ? nullptr : command + 1; }
+command_t *command::get_next(command_t *command) { return command == &commands[3] ? nullptr : command + 1; }
 void command::set_user_callback(command_t *command, callback_t callback) { command->callback = callback; }
 
 cluster_t *cluster::get(endpoint_t *endpoint, uint32_t cluster_id)
@@ -653,7 +851,7 @@ uint16_t endpoint::get_id(endpoint_t *endpoint) { return k_plug_id; }
 endpoint_t *endpoint::on_off_plug_in_unit::create(node_t *node, config_t *config, uint8_t flags, void *priv_data)
 {
     on_off.val.type = ESP_MATTER_VAL_TYPE_BOOLEAN;
-    on_off.val.val.b = config->on_off.on_off;
+    on_off.val.val.b = conditions.saved_on_off || config->on_off.on_off; // What it was before the restart
     start_up_on_off = config->on_off_lighting.start_up_on_off;
     return &plug;
 }
@@ -666,11 +864,24 @@ bool send_command(Command command)
 {
     return as_matter([=] {
         chip::TLV::TLVReader data;
-        if (commands[command].callback != nullptr) {
-            commands[command].callback({}, data, nullptr);
+        // If the firmware's callback fails, Matter does not run the command.
+        esp_matter::command::callback_t callback = commands[command == COMMAND_OFF_WITH_EFFECT ? 3 : command].callback;
+        if (callback != nullptr && callback({ (uint32_t)command }, data, nullptr) != ESP_OK) {
+            return false;
         }
         bool on = command == COMMAND_TOGGLE ? !on_off.val.val.b : command == COMMAND_ON;
         return update_on_off(on) == ESP_OK;
+    });
+}
+
+bool change_other_attribute(uint32_t cluster_id, uint32_t attribute_id, uint8_t value)
+{
+    return as_matter([=] {
+        esp_matter_attr_val_t val = {};
+        val.type = ESP_MATTER_VAL_TYPE_UINT8;
+        val.val.u8 = value;
+        return attribute_callback(esp_matter::attribute::PRE_UPDATE, k_plug_id, cluster_id, attribute_id, &val,
+                                  nullptr) == ESP_OK;
     });
 }
 
@@ -707,37 +918,50 @@ int shown_switch_type() { return current_mode.val.val.u8; }
 int saved_switch_type() { return storage.count("switch_type") ? storage["switch_type"] : -1; }
 bool default_power_on_behavior_is_off() { return !start_up_on_off.is_null() && start_up_on_off.value() == 0; }
 int factory_resets() { return factory_reset_count; }
+
+static void send_event(int type)
+{
+    as_matter([=] {
+        ChipDeviceEvent event = { type };
+        event_callback(&event, 0);
+        return true;
+    });
+}
+
+void set_thread_attached(bool attached)
+{
+    thread_attached = attached;
+    send_event(chip::DeviceLayer::DeviceEventType::kThreadStateChange);
+}
+
+void pair()
+{
+    fabric_count++;
+    pairing_window_open = false;
+    send_event(chip::DeviceLayer::DeviceEventType::kCommissioningWindowClosed);
+}
+
+void remove_from_controller()
+{
+    fabric_count--;
+    send_event(chip::DeviceLayer::DeviceEventType::kFabricRemoved);
+}
+
+bool can_be_paired() { return pairing_window_open; }
 void set_matter_hangs(bool hangs) { matter_hangs = hangs; }
+void set_out_of_memory(bool out) { out_of_memory = out; }
 void set_matter_queue_full(bool full) { matter_queue_full = full; }
 int queued_matter_work() { return matter_queue.size(); }
 
 // --- The device ---
 
-// The same steps as app_main().
-static void firmware(void *arg)
-{
-    relay_init();
-    status_led_init();
-    thermal_init();
-    switch_input_init();
-    button_init();
-    outlet_create(&node);
-
-    if (conditions.matter_never_starts) {
-        wait_until(k_never);
-    }
-    vTaskDelay(pdMS_TO_TICKS(conditions.matter_start_ms));
-    as_matter([] { return update_on_off(conditions.power_on_state); });
-    matter_started = true;
-    if (conditions.restore_delay_ms > 0) {
-        vTaskDelay(pdMS_TO_TICKS(conditions.restore_delay_ms));
-    }
-    outlet_restore();
-}
+extern "C" void app_main();
+static void firmware(void *arg) { app_main(); }
 
 void power_on()
 {
     pin_levels[RELAY_GPIO] = conditions.relay_pin_high;
+    pin_modes[RELAY_GPIO] = conditions.relay_pin_high ? GPIO_MODE_OUTPUT : GPIO_MODE_INPUT;
     pin_levels[SWITCH_INPUT_GPIO] = conditions.switch_closed;
     if (conditions.saved_switch_type >= 0) {
         storage["switch_type"] = conditions.saved_switch_type;
@@ -765,8 +989,9 @@ void set_switch(bool closed)
     int level = closed ? SWITCH_PRESSED_LEVEL : !SWITCH_PRESSED_LEVEL;
     if (pin_levels[SWITCH_INPUT_GPIO] != level) {
         pin_levels[SWITCH_INPUT_GPIO] = level;
-        if (switch_interrupt != nullptr) {
+        if (switch_interrupt != nullptr && switch_interrupt_type == GPIO_INTR_ANYEDGE) {
             switch_interrupt(nullptr);
+            sent_from_interrupt = interrupt_waits_for_tick() ? sent_from_interrupt : nullptr;
         }
     }
 }
@@ -778,16 +1003,23 @@ void push_switch(double ms)
     set_switch(false);
 }
 
-bool relay_on() { return pin_levels[RELAY_GPIO] != 0; }
+bool relay_on() { return pin_modes[RELAY_GPIO] == GPIO_MODE_OUTPUT && pin_levels[RELAY_GPIO] != 0; }
 int relay_changes() { return relay_pin_changes; }
-bool led_on() { return pin_levels[STATUS_LED_GPIO] == LED_ON_LEVEL; }
+bool led_on() { return pin_modes[STATUS_LED_GPIO] == GPIO_MODE_OUTPUT && pin_levels[STATUS_LED_GPIO] == LED_ON_LEVEL; }
 void set_temperature(float celsius) { temperature = celsius; }
 void set_sensor_fails(bool fails) { sensor_fails = fails; }
+void set_sensor_hangs(bool hangs) { sensor_hangs = hangs; }
 
 // --- Crashes ---
 
 extern "C" void __wrap_esp_panic_handler(void *info);
-extern "C" void __real_esp_panic_handler(void *info) {}
+extern "C" void __real_esp_panic_handler(void *info)
+{
+    // On the chip nothing after this runs.
+    if (relay_on()) {
+        fail("The relay is still on when ESP-IDF handles the crash");
+    }
+}
 
 void expect_crash(std::function<void()> then) { on_expected_crash = then; }
 

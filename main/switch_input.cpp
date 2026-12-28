@@ -73,7 +73,11 @@ static QueueHandle_t switch_evt_queue = nullptr;
 static void IRAM_ATTR switch_input_isr(void *arg)
 {
     uint32_t gpio_num = SWITCH_INPUT_GPIO;
-    xQueueSendFromISR(switch_evt_queue, &gpio_num, nullptr);
+    BaseType_t woken = pdFALSE;
+    xQueueSendFromISR(switch_evt_queue, &gpio_num, &woken);
+    // Without this the task would only start at the next tick, and a quick
+    // tap would lose a sample.
+    portYIELD_FROM_ISR(woken);
 }
 
 // The press of a push button counts sooner than other changes, so that quick
