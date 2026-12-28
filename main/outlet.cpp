@@ -51,10 +51,10 @@ constexpr uint32_t k_matter_timeout_ms = 60000;
 // Matter gets work every 2 seconds, so without a problem it is never this late.
 constexpr uint32_t k_matter_late_ms = 10000;
 
-// Smaller changes of the temperature are not reported. The readings are never
-// completely still, and each report is traffic on the Thread network. In
-// 0.01°C, the unit of the attribute.
-constexpr int k_temperature_step = 100;
+// Smaller changes of the temperature are not reported. The sensor measures in
+// steps of 1°C and keeps moving between two of them, and each report is traffic
+// on the Thread network. In 0.01°C, the unit of the attribute.
+constexpr int k_temperature_step = 200;
 
 static uint16_t outlet_endpoint_id = 0;
 

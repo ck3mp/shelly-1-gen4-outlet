@@ -244,23 +244,23 @@ TEST("temperature: controllers see it soon after the start, and see it change")
     CHECK_EQ(shown_temperature(), -350);
 }
 
-TEST("temperature: changes of less than a degree are not reported")
+TEST("temperature: changes of less than 2 degrees are not reported")
 {
     set_temperature(40);
     boot();
     CHECK_EQ(temperature_reports(), 1);
     for (int i = 0; i < 50; i++) {
-        set_temperature(i % 2 ? 40.9 : 39.1);
+        set_temperature(i % 2 ? 41 : 39); // As the sensor does, only more
         run_for(2000);
     }
     CHECK_EQ(temperature_reports(), 1);
-    // Slow changes add up, so what is shown is never a degree off.
+    // Slow changes add up, so what is shown is never 2 degrees off.
     for (float celsius = 40; celsius < 50; celsius += 0.25) {
         set_temperature(celsius);
         run_for(2100);
-        CHECK(abs(shown_temperature() - (int)(celsius * 100)) < 100);
+        CHECK(abs(shown_temperature() - (int)(celsius * 100)) < 200);
     }
-    CHECK(temperature_reports() <= 11);
+    CHECK(temperature_reports() >= 5 && temperature_reports() <= 6);
 }
 
 TEST("temperature: unknown while the sensor does not work")

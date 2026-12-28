@@ -43,7 +43,7 @@ Those safety changes are not specific to my use. An earlier version of most of t
 |---|---|---|
 | Wall switch | Toggles on every change, so a push button switches on and straight off again | Push button or normal switch, set in Home Assistant |
 | Temperature in Apple Home | A separate temperature sensor | Not shown |
-| Temperature in Home Assistant | From a separate sensor endpoint, in steps of 0.5 °C | An attribute of the plug itself, in steps of 1 °C |
+| Temperature in Home Assistant | From a separate sensor endpoint, in steps of 0.5 °C | An attribute of the plug itself, in steps of 2 °C |
 | Wall switch and button | Go through Matter | Switch the relay directly, so they also work if Matter hangs or cannot start |
 | Factory reset | Meant to take 10 seconds, but the setting is out of range and it takes 1.5 | Takes 10 seconds, and the relay goes off to show that it is long enough |
 | After removal from the last app | Can be paired again over the network only | Can also be paired again over Bluetooth |
