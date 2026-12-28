@@ -9,6 +9,10 @@ __pycache__/
 
 # Never commit a backup of the original firmware: it holds the device's keys
 *.bin
+/flash_backups/
+
+# Written by local tools
+/audit.log
 
 # Editors and macOS
 .vscode/
